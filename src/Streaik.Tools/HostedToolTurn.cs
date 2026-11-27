@@ -153,11 +153,17 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     private string Expose(McpDiscoveredTool tool)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{tool.ServerLabel.Length}:{tool.ServerLabel}{tool.Name}")))[..24].ToLowerInvariant();
-        var slug = new string(tool.Name.Take(23).Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_').ToArray());
-        var name = $"{prefix}mcp_{slug}_{hash}";
+        var name = McpFunctionName(prefix, tool.ServerLabel, tool.Name);
         remote.TryAdd(name, tool);
         return name;
+    }
+
+    /// <summary>Reconstructs the model-facing name without retaining the previous tool session.</summary>
+    public static string McpFunctionName(string prefix, string server, string name)
+    {
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{server.Length}:{server}{name}")))[..24].ToLowerInvariant();
+        var slug = new string(name.Take(23).Select(c => char.IsAsciiLetterOrDigit(c) || c == '_' ? c : '_').ToArray());
+        return $"{prefix}mcp_{slug}_{hash}";
     }
 
     private static HostedFunction Describe(string name, McpDiscoveredTool tool) =>

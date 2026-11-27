@@ -107,6 +107,8 @@ public sealed class McpToolSession : IAsyncDisposable
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken cancellationToken = default) =>
         InvokeCoreAsync(approval.ServerLabel, approval.ToolName, approval.CallId, approval.Input, true, approval, cancellationToken);
 
+    public static string EndpointBinding(Uri endpoint) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)));
+
     private Task<McpCallOutcome> InvokeCoreAsync(string serverLabel, string name, string callId, JsonElement input,
         bool approveBeforeExecution, McpExecutionApproval? approved, CancellationToken cancellationToken, Func<Task>? dispatch = null)
     {
@@ -121,7 +123,7 @@ public sealed class McpToolSession : IAsyncDisposable
         return RunAsync<McpCallOutcome>(async ct =>
         {
             var server = Find(serverLabel);
-            var binding = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(server.Definition.ServerUrl.AbsoluteUri)));
+            var binding = EndpointBinding(server.Definition.ServerUrl);
             if (approved is not null && (approved.Caller != Caller || approved.EndpointBinding != binding))
                 throw new UnauthorizedAccessException("The approved MCP call does not match this host binding.");
             var catalog = approved is not null ? await CatalogAsync(server, ct) : server.Catalog;
