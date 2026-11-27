@@ -1,0 +1,100 @@
+using System.Text.Json;
+
+namespace Streaik.Tools;
+
+internal static class ToolValidation
+{
+    internal const int MaxInlineBytes = 50 * 1024 * 1024;
+    private const int MaxInlineCharacters = 70_254_592;
+
+    internal static void Validate(HostedToolDefinition tool)
+    {
+        ArgumentNullException.ThrowIfNull(tool);
+        if (tool.AllowedCallers is { } callers && (callers.Count == 0 || callers.Any(caller => !Enum.IsDefined(caller))))
+            throw new JsonException("allowed_callers must contain direct or programmatic callers.");
+        switch (tool)
+        {
+            case McpToolDefinition mcp:
+                if (string.IsNullOrWhiteSpace(mcp.ServerLabel) || mcp.ServerLabel.Any(char.IsControl))
+                    throw new JsonException("server_label is required.");
+                if (mcp.ServerUrl is not { IsAbsoluteUri: true } url || url.Scheme is not ("https" or "http")
+                    || string.IsNullOrEmpty(url.Host) || url.UserInfo.Length != 0 || url.Fragment.Length != 0)
+                    throw new JsonException("server_url must be a direct HTTP(S) URL without user information or a fragment.");
+                if (mcp.Authorization is { } token && (token.Length == 0 || token.Any(c => c <= ' ' || c >= '\u007f')))
+                    throw new JsonException("Invalid MCP OAuth authorization value.");
+                Headers(mcp.Headers);
+                if (mcp.AllowedTools is McpAllowedTools.Names names) Names(names.Value);
+                if (mcp.AllowedTools is McpAllowedTools.Filter filter) Filter(filter.Value);
+                if (mcp.RequireApproval is McpApprovalPolicy.Filter { Value: { } approval })
+                {
+                    if (approval.Always is { } always) Filter(always);
+                    if (approval.Never is { } never) Filter(never);
+                }
+                else if (mcp.RequireApproval is McpApprovalPolicy.Filter) throw new JsonException("Invalid MCP approval filter.");
+                break;
+            case SkillsToolDefinition skills: SkillList(skills.Skills); break;
+            case ToolSearchDefinition or ResourceSearchDefinition: break;
+            default: throw new JsonException("Unsupported hosted tool type.");
+        }
+    }
+
+    internal static void Headers(IReadOnlyDictionary<string, string>? headers)
+    {
+        if (headers is null) return;
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in headers)
+        {
+            if (string.IsNullOrEmpty(name) || name.Any(c => !char.IsAsciiLetterOrDigit(c) && !"!#$%&'*+-.^_`|~".Contains(c))
+                || value is null || value.Any(c => char.IsControl(c) && c != '\t') || !names.Add(name))
+                throw new JsonException("Invalid or duplicate MCP header.");
+        }
+    }
+
+    private static void Filter(McpToolFilter filter)
+    {
+        if (filter is null) throw new JsonException("Invalid MCP tool filter.");
+        if (filter.ToolNames is { } names) Names(names);
+    }
+
+    private static void Names(IReadOnlyList<string>? names)
+    {
+        if (names is null || names.Any(string.IsNullOrWhiteSpace)) throw new JsonException("Invalid MCP tool name list.");
+    }
+
+    private static void SkillList(IReadOnlyList<SkillDefinition>? skills)
+    {
+        if (skills is null || skills.Count > 200) throw new JsonException("skills must be an array of at most 200 entries.");
+        long characters = 0, bytes = 0;
+        foreach (var skill in skills)
+        {
+            switch (skill)
+            {
+                case InlineSkill { Type: "inline" } inline when inline.Name is not null && inline.Description is not null
+                    && inline.Source is { Type: "base64", MediaType: "application/zip", Data: { } data }:
+                    if ((characters += data.Length) > MaxInlineCharacters) throw new JsonException("Inline skill text exceeds the base64 limit.");
+                    if ((bytes += Base64Size(data)) > MaxInlineBytes) throw new JsonException("Inline skill ZIP data exceeds 50 MiB.");
+                    break;
+                case SkillReference { Type: "skill_reference" } reference when reference.SkillId is { Length: >= 1 and <= 64 } id
+                    && !string.IsNullOrWhiteSpace(id) && !id.Any(char.IsControl)
+                    && (reference.Version is null or "latest" || (reference.Version.All(char.IsAsciiDigit)
+                        && reference.Version.Any(c => c is >= '1' and <= '9'))):
+                    break;
+                default: throw new JsonException("Invalid inline skill source or skill reference.");
+            }
+        }
+    }
+
+    private static int Base64Size(string data)
+    {
+        int count = 0, padding = 0;
+        foreach (var c in data)
+        {
+            if (c is ' ' or '\t' or '\r' or '\n') continue;
+            count++;
+            if (c == '=') { padding++; continue; }
+            if (padding != 0 || !(char.IsAsciiLetterOrDigit(c) || c is '+' or '/')) throw new JsonException("Invalid inline skill base64.");
+        }
+        if (count == 0 || count % 4 != 0 || padding > 2) throw new JsonException("Invalid inline skill base64.");
+        return count / 4 * 3 - padding;
+    }
+}

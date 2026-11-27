@@ -1,0 +1,200 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Streaik.Tools;
+
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
+[JsonDerivedType(typeof(McpToolDefinition), "mcp")]
+[JsonDerivedType(typeof(SkillsToolDefinition), "skills")]
+[JsonDerivedType(typeof(ToolSearchDefinition), "tool_search")]
+[JsonDerivedType(typeof(ResourceSearchDefinition), "resource_search")]
+public abstract class HostedToolDefinition
+{
+    [JsonPropertyName("allowed_callers")]
+    public IReadOnlyList<ToolCaller>? AllowedCallers { get; init; }
+
+    public bool Allows(ToolCaller caller) => Enum.IsDefined(caller) && (AllowedCallers?.Contains(caller) ?? true);
+}
+
+public enum ToolCaller { Direct, Programmatic }
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class McpToolDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("server_label")]
+    public required string ServerLabel { get; init; }
+
+    [JsonPropertyName("server_url")]
+    public required Uri ServerUrl { get; init; }
+
+    [JsonPropertyName("server_description")]
+    public string? ServerDescription { get; init; }
+
+    [JsonPropertyName("authorization")]
+    public string? Authorization { get; init; }
+
+    [JsonPropertyName("headers")]
+    public IReadOnlyDictionary<string, string>? Headers { get; init; }
+
+    [JsonPropertyName("defer_loading")]
+    public bool? DeferLoading { get; init; }
+
+    [JsonPropertyName("allowed_tools")]
+    public McpAllowedTools? AllowedTools { get; init; }
+
+    [JsonPropertyName("require_approval")]
+    public McpApprovalPolicy? RequireApproval { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SkillsToolDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("skills")]
+    public required IReadOnlyList<SkillDefinition> Skills { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ToolSearchDefinition : HostedToolDefinition;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ResourceSearchDefinition : HostedToolDefinition;
+
+[JsonConverter(typeof(SkillDefinitionConverter))]
+public abstract class SkillDefinition;
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InlineSkill : SkillDefinition
+{
+    [JsonPropertyName("type")]
+    public string Type { get; init; } = "inline";
+
+    [JsonPropertyName("name")]
+    public required string Name { get; init; }
+
+    [JsonPropertyName("description")]
+    public required string Description { get; init; }
+
+    [JsonPropertyName("source")]
+    public required InlineSkillSource Source { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class InlineSkillSource
+{
+    [JsonPropertyName("type")]
+    public required string Type { get; init; }
+
+    [JsonPropertyName("media_type")]
+    public required string MediaType { get; init; }
+
+    [JsonPropertyName("data")]
+    public required string Data { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SkillReference : SkillDefinition
+{
+    [JsonPropertyName("type")]
+    public string Type { get; init; } = "skill_reference";
+
+    [JsonPropertyName("skill_id")]
+    public required string SkillId { get; init; }
+
+    [JsonPropertyName("version")]
+    public string? Version { get; init; }
+}
+
+/// <summary>JSON boundary for Streaik-hosted tool descriptors, not provider-native tool execution.</summary>
+public static class HostedToolsJson
+{
+    public static JsonSerializerOptions Options { get; } = CreateOptions();
+    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "tool_search" or "resource_search";
+
+    /// <summary>Adapts a named gateway tools entry to the shared type-discriminated contract.</summary>
+    public static HostedToolDefinition ParseNamed(JsonElement value, string name)
+    {
+        if (!IsHostedKind(name) || value.ValueKind != JsonValueKind.Object) throw new JsonException("Invalid hosted tool name.");
+        Dictionary<string, JsonElement> fields = new(StringComparer.Ordinal);
+        foreach (var field in value.EnumerateObject())
+            if (!fields.TryAdd(field.Name, field.Value)) throw new JsonException("Duplicate hosted tool property.");
+        if (!fields.Remove("name", out var named) || named.ValueKind != JsonValueKind.String || !named.ValueEquals(name)
+            || fields.TryGetValue("type", out var type) && (type.ValueKind != JsonValueKind.String || !type.ValueEquals(name)))
+            throw new JsonException("The hosted tool name and type must match.");
+        fields["type"] = JsonSerializer.SerializeToElement(name);
+        return Parse(JsonSerializer.SerializeToElement(fields));
+    }
+
+    public static HostedToolDefinition Parse(JsonElement value)
+    {
+        var tool = value.Deserialize<HostedToolDefinition>(Options) ?? throw new JsonException("A hosted tool object is required.");
+        ToolValidation.Validate(tool);
+        return tool;
+    }
+
+    private static JsonSerializerOptions CreateOptions()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            AllowOutOfOrderMetadataProperties = true,
+            AllowDuplicateProperties = false,
+            PropertyNameCaseInsensitive = false,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
+        options.Converters.Add(new ToolCallerConverter());
+        options.MakeReadOnly(populateMissingResolver: true);
+        return options;
+    }
+}
+
+internal sealed class ToolCallerConverter : JsonConverter<ToolCaller>
+{
+    public override ToolCaller Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options) => reader.TokenType switch
+    {
+        JsonTokenType.String when reader.ValueTextEquals("direct") => ToolCaller.Direct,
+        JsonTokenType.String when reader.ValueTextEquals("programmatic") => ToolCaller.Programmatic,
+        _ => throw new JsonException("Invalid tool caller.")
+    };
+
+    public override void Write(Utf8JsonWriter writer, ToolCaller value, JsonSerializerOptions options) => writer.WriteStringValue(value switch
+    {
+        ToolCaller.Direct => "direct",
+        ToolCaller.Programmatic => "programmatic",
+        _ => throw new JsonException("Invalid tool caller.")
+    });
+}
+
+internal sealed class SkillDefinitionConverter : JsonConverter<SkillDefinition>
+{
+    public override SkillDefinition Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject) throw new JsonException("A skill must be an object.");
+        // Accept the variant's default type when omitted, without copying or decoding the ZIP payload here.
+        var probe = reader;
+        string? discriminator = null;
+        var hasId = false;
+        while (probe.Read() && probe.TokenType == JsonTokenType.PropertyName)
+        {
+            var isType = probe.ValueTextEquals("type");
+            hasId |= probe.ValueTextEquals("skill_id");
+            if (!probe.Read()) throw new JsonException("Incomplete skill object.");
+            if (isType) discriminator = probe.TokenType == JsonTokenType.String ? probe.GetString() : throw new JsonException("Invalid skill type.");
+            probe.Skip();
+        }
+        return (discriminator ?? (hasId ? "skill_reference" : "inline")) switch
+        {
+            "inline" => JsonSerializer.Deserialize<InlineSkill>(ref reader, options)!,
+            "skill_reference" => JsonSerializer.Deserialize<SkillReference>(ref reader, options)!,
+            _ => throw new JsonException("Invalid skill type.")
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, SkillDefinition value, JsonSerializerOptions options)
+    {
+        switch (value)
+        {
+            case InlineSkill inline: JsonSerializer.Serialize(writer, inline, options); break;
+            case SkillReference reference: JsonSerializer.Serialize(writer, reference, options); break;
+            default: throw new JsonException("Unsupported skill type.");
+        }
+    }
+}
