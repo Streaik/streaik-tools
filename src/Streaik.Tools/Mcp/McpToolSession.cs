@@ -132,7 +132,11 @@ public sealed class McpToolSession : IAsyncDisposable
                 throw new UnauthorizedAccessException("The MCP tool is no longer authorized by this host.");
             var requiresReview = !grant.AllowUnreviewedResults || tool.RequiresReview;
             if (approved is null && approveBeforeExecution && requiresReview)
+            {
+                if (server.Definition.RequireApproval is McpApprovalPolicy.Never)
+                    throw new UnauthorizedAccessException("Host policy does not allow this MCP tool to run without approval.");
                 return new McpCallOutcome.ApprovalRequired(new(Guid.NewGuid().ToString("N"), callId, serverLabel, binding, name, Caller, arguments));
+            }
             var client = await ClientAsync(server, grant, ct);
             if (!executions.Add(callId)) throw new InvalidOperationException("This MCP call ID was already dispatched in this turn.");
             if (dispatch is not null) await dispatch();

@@ -20,7 +20,7 @@ public sealed class McpEndpointAccess
     public IReadOnlySet<string> AllowedRequestHeaders { get; init; } = new HashSet<string>();
     public string? Authorization { get; init; }
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
-    /// <summary>Allow the request's require_approval policy to disclose unmatched or exempt results without review.</summary>
+    /// <summary>Allows the request policy to exempt tools from approval. The host must explicitly grant this permission.</summary>
     public bool AllowUnreviewedResults { get; init; }
 
     internal Dictionary<string, string> OutboundHeaders(McpToolDefinition definition)

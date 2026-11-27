@@ -51,7 +51,7 @@ public abstract record McpApprovalPolicy
     public sealed record Never : McpApprovalPolicy;
     public sealed record Filter(McpApprovalFilter Value) : McpApprovalPolicy;
 
-    /// <summary>Streaik uses this policy for disclosure of the completed result.</summary>
+    /// <summary>Whether the configured policy requires approval for the tool. Omission requires approval.</summary>
     public static bool RequiresReview(McpApprovalPolicy? policy, string toolName, bool readOnly) => policy switch
     {
         Never => false,
