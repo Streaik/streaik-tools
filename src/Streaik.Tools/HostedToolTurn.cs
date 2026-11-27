@@ -9,7 +9,8 @@ namespace Streaik.Tools;
 public sealed record HostedFunction(string Name, string Description, JsonElement InputSchema);
 
 /// <summary>Host-supplied access. An absent authorizer denies MCP, without affecting inline skills.</summary>
-public sealed record HostedToolAccess(McpEndpointAuthorizer? AuthorizeMcp = null, SkillArchiveResolver? ResolveSkill = null);
+public sealed record HostedToolAccess(McpEndpointAuthorizer? AuthorizeMcp = null, SkillArchiveResolver? ResolveSkill = null,
+    Func<Uri, HttpMessageHandler>? CreateMcpHandler = null);
 
 /// <summary>Protocol-independent declarations, instructions, and dispatch for one caller's turn.</summary>
 public sealed class HostedToolTurn : IAsyncDisposable
@@ -70,7 +71,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
         if (servers.Length != 0 && access.AuthorizeMcp is null) throw new UnauthorizedAccessException("The host has not configured MCP access.");
         var search = active.OfType<ToolSearchDefinition>().Any()
             || autoToolSearch && !definitions.OfType<ToolSearchDefinition>().Any() && servers.Any(server => server.DeferLoading == true);
-        var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny);
+        var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny, access.CreateMcpHandler);
         try
         {
             var turn = new HostedToolTurn(caller, skills, session, servers, search, active.OfType<ResourceSearchDefinition>().Any(), functionPrefix);

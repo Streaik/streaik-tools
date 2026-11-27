@@ -110,6 +110,17 @@ public static class HostedToolsJson
     public static JsonSerializerOptions Options { get; } = CreateOptions();
     public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "tool_search" or "resource_search";
 
+    /// <summary>Reads hosted settings from the named entry inside an API Chat tool schema.</summary>
+    public static HostedToolDefinition ParseNamedOptions(string name, JsonElement options)
+    {
+        if (!IsHostedKind(name) || options.ValueKind != JsonValueKind.Object)
+            throw new JsonException("Hosted options must be an object named for the hosted tool.");
+        Dictionary<string, JsonElement> fields = new(StringComparer.Ordinal) { ["name"] = JsonSerializer.SerializeToElement(name) };
+        foreach (var field in options.EnumerateObject())
+            if (!fields.TryAdd(field.Name, field.Value)) throw new JsonException("Duplicate hosted option.");
+        return ParseNamed(JsonSerializer.SerializeToElement(fields), name);
+    }
+
     /// <summary>Adapts a named gateway tools entry to the shared type-discriminated contract.</summary>
     public static HostedToolDefinition ParseNamed(JsonElement value, string name)
     {
