@@ -86,14 +86,43 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     public bool Owns(string name) => builtIns.Any(f => f.Name == name) || remote.ContainsKey(name);
 
-    public async Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input, CancellationToken ct = default)
+    public Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input, CancellationToken ct = default) =>
+        InvokeCoreAsync(name, callId, input, null, ct);
+
+    public async Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input,
+        Func<HostedToolActivity, Task> observe, CancellationToken ct)
+    {
+        var activity = new HostedToolActivity(name, callId, input);
+        var dispatched = false;
+        async Task Dispatch()
+        {
+            await observe(activity);
+            dispatched = true;
+        }
+
+        McpCallOutcome outcome;
+        try { outcome = await InvokeCoreAsync(name, callId, input, Dispatch, ct); }
+        catch (Exception) when (dispatched && !ct.IsCancellationRequested)
+        {
+            await observe(activity with { Error = "The hosted tool could not complete." });
+            throw;
+        }
+
+        if (dispatched && outcome is McpCallOutcome.Completed completed)
+            await observe(activity with { Output = completed.Output });
+        return outcome;
+    }
+
+    private async Task<McpCallOutcome> InvokeCoreAsync(string name, string callId, JsonElement input, Func<Task>? dispatch, CancellationToken ct)
     {
         if (remote.TryGetValue(name, out var tool))
-            return await session.InvokeBeforeApprovalAsync(tool.ServerLabel, tool.Name, callId, input, ct);
+            return await session.InvokeBeforeApprovalAsync(tool.ServerLabel, tool.Name, callId, input, dispatch, ct);
         if (!builtIns.Any(f => f.Name == name)) throw new UnauthorizedAccessException("This hosted tool is not exposed.");
         if (name == prefix + ToolSearch)
         {
-            var selected = await session.SearchAsync(Argument(input, "goal"), limit: 10, cancellationToken: ct);
+            var goal = Argument(input, "goal");
+            if (dispatch is not null) await dispatch();
+            var selected = await session.SearchAsync(goal, limit: 10, cancellationToken: ct);
             return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { selectedTools = selected.Select(tool =>
             {
                 var function = Describe(Expose(tool), tool);
@@ -102,14 +131,19 @@ public sealed class HostedToolTurn : IAsyncDisposable
         }
         if (name == prefix + ResourceSearch)
         {
-            var result = await session.SearchResourcesAsync(Argument(input, "server_label"), Argument(input, "query"), cancellationToken: ct);
+            var server = Argument(input, "server_label");
+            var query = Argument(input, "query");
+            var result = await session.SearchResourcesAsync(server, query, limit: 20, dispatch, ct);
             return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { resources = result.Resources, resourceTemplates = result.ResourceTemplates }, McpJsonUtilities.DefaultOptions));
         }
         if (name == prefix + ResourceRead)
         {
-            var result = await session.ReadResourceAsync(Argument(input, "server_label"), Argument(input, "uri", 4096), ct);
+            var server = Argument(input, "server_label");
+            var uri = Argument(input, "uri", 4096);
+            var result = await session.ReadResourceAsync(server, uri, dispatch, ct);
             return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(result, McpJsonUtilities.DefaultOptions));
         }
+        if (dispatch is not null) await dispatch();
         return new McpCallOutcome.Completed(skills!.Invoke(name[prefix.Length..], caller, input, ct));
     }
 

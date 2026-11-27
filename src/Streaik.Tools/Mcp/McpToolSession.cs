@@ -100,12 +100,15 @@ public sealed class McpToolSession : IAsyncDisposable
     public Task<McpCallOutcome> InvokeBeforeApprovalAsync(string serverLabel, string name, string callId, JsonElement input,
         CancellationToken cancellationToken = default) => InvokeCoreAsync(serverLabel, name, callId, input, true, null, cancellationToken);
 
+    internal Task<McpCallOutcome> InvokeBeforeApprovalAsync(string serverLabel, string name, string callId, JsonElement input,
+        Func<Task>? dispatch, CancellationToken ct) => InvokeCoreAsync(serverLabel, name, callId, input, true, null, ct, dispatch);
+
     /// <summary>Dispatches the exact call previously approved and consumed by the trusted host. Rechecks current access.</summary>
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken cancellationToken = default) =>
         InvokeCoreAsync(approval.ServerLabel, approval.ToolName, approval.CallId, approval.Input, true, approval, cancellationToken);
 
     private Task<McpCallOutcome> InvokeCoreAsync(string serverLabel, string name, string callId, JsonElement input,
-        bool approveBeforeExecution, McpExecutionApproval? approved, CancellationToken cancellationToken)
+        bool approveBeforeExecution, McpExecutionApproval? approved, CancellationToken cancellationToken, Func<Task>? dispatch = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(callId);
@@ -132,6 +135,7 @@ public sealed class McpToolSession : IAsyncDisposable
                 return new McpCallOutcome.ApprovalRequired(new(Guid.NewGuid().ToString("N"), callId, serverLabel, binding, name, Caller, arguments));
             var client = await ClientAsync(server, grant, ct);
             if (!executions.Add(callId)) throw new InvalidOperationException("This MCP call ID was already dispatched in this turn.");
+            if (dispatch is not null) await dispatch();
             var result = await client.CallToolAsync(new CallToolRequestParams { Name = name, Arguments = fields }, ct);
             var output = JsonSerializer.SerializeToElement(result, McpJsonUtilities.DefaultOptions);
             if (approved is not null || !requiresReview) return new McpCallOutcome.Completed(output);
@@ -148,7 +152,10 @@ public sealed class McpToolSession : IAsyncDisposable
 
     /// <summary>Searches only the resource metadata of one authorized server. Does not read content.</summary>
     public Task<McpResourceSearchResult> SearchResourcesAsync(string serverLabel, string query, int limit = 20,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) => SearchResourcesAsync(serverLabel, query, limit, null, cancellationToken);
+
+    internal Task<McpResourceSearchResult> SearchResourcesAsync(string serverLabel, string query, int limit,
+        Func<Task>? dispatch, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(query.Length, 512);
@@ -157,6 +164,7 @@ public sealed class McpToolSession : IAsyncDisposable
         return RunAsync(async ct =>
         {
             var client = await ResourcesClientAsync(serverLabel, ct);
+            if (dispatch is not null) await dispatch();
             var resources = await CollectAsync(async cursor =>
             {
                 var page = await client.ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct);
@@ -198,10 +206,18 @@ public sealed class McpToolSession : IAsyncDisposable
     }
 
     /// <summary>The URI is sent as an MCP resource identifier, never fetched by Streaik.</summary>
-    public Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, CancellationToken cancellationToken = default)
+    public Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, CancellationToken cancellationToken = default) =>
+        ReadResourceAsync(serverLabel, resourceUri, null, cancellationToken);
+
+    internal Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, Func<Task>? dispatch, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(resourceUri, UriKind.Absolute, out _)) throw new ArgumentException("An absolute MCP resource URI is required.", nameof(resourceUri));
-        return RunAsync(async ct => await (await ResourcesClientAsync(serverLabel, ct)).ReadResourceAsync(new ReadResourceRequestParams { Uri = resourceUri }, ct), cancellationToken);
+        return RunAsync(async ct =>
+        {
+            var client = await ResourcesClientAsync(serverLabel, ct);
+            if (dispatch is not null) await dispatch();
+            return await client.ReadResourceAsync(new ReadResourceRequestParams { Uri = resourceUri }, ct);
+        }, cancellationToken);
     }
 
     private async Task<T> RunAsync<T>(Func<CancellationToken, Task<T>> operation, CancellationToken ct)
