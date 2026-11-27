@@ -15,6 +15,8 @@ public sealed class McpEndpointAccess
     public bool AllowResources { get; init; }
     public bool AllowHttp { get; init; }
     public bool AllowRequestAuthorization { get; init; }
+    /// <summary>Trust explicitly supplied MCP header values, subject to transport header restrictions.</summary>
+    public bool AllowAllRequestHeaders { get; init; }
     public IReadOnlySet<string> AllowedRequestHeaders { get; init; } = new HashSet<string>();
     public string? Authorization { get; init; }
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
@@ -27,7 +29,7 @@ public sealed class McpEndpointAccess
         var requestHeaderNames = AllowedRequestHeaders.ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var (name, value) in definition.Headers ?? Enumerable.Empty<KeyValuePair<string, string>>())
         {
-            if (!requestHeaderNames.Contains(name)) throw new UnauthorizedAccessException("An MCP request header is not permitted.");
+            if (!AllowAllRequestHeaders && !requestHeaderNames.Contains(name)) throw new UnauthorizedAccessException("An MCP request header is not permitted.");
             Add(name, value);
         }
         foreach (var (name, value) in Headers ?? Enumerable.Empty<KeyValuePair<string, string>>()) Add(name, value);

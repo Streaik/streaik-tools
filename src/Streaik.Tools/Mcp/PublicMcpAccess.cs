@@ -6,12 +6,17 @@ namespace Streaik.Tools;
 /// <summary>Credential-free access to public HTTPS MCP endpoints. Loopback is a separate local development opt-in.</summary>
 public static class PublicMcpAccess
 {
-    public static HostedToolAccess Create(bool allowLoopback = false) => new(
+    public static HostedToolAccess Create(bool allowLoopback = false) => Create(allowLoopback, allowRequestCredentials: false);
+
+    /// <summary>Optionally accepts credentials from the MCP descriptor, not ambient request credentials.</summary>
+    public static HostedToolAccess Create(bool allowLoopback, bool allowRequestCredentials) => new(
         AuthorizeMcp: (_, endpoint, _, _) => ValueTask.FromResult(IsAllowed(endpoint, allowLoopback) ? new McpEndpointAccess
         {
             ToolNames = null,
             AllowResources = true,
             AllowHttp = IsLoopbackEndpoint(endpoint),
+            AllowRequestAuthorization = allowRequestCredentials,
+            AllowAllRequestHeaders = allowRequestCredentials,
             AllowUnreviewedResults = true
         } : null),
         CreateMcpHandler: endpoint => CreateHandler(endpoint, allowLoopback));

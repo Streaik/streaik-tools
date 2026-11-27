@@ -15,6 +15,8 @@ internal static class ToolValidation
         switch (tool)
         {
             case McpToolDefinition mcp:
+                if (mcp.Execution is not (null or "client" or "server"))
+                    throw new JsonException("MCP execution must be client or server.");
                 if (string.IsNullOrWhiteSpace(mcp.ServerLabel) || mcp.ServerLabel.Any(char.IsControl))
                     throw new JsonException("server_label is required.");
                 if (mcp.ServerUrl is not { IsAbsoluteUri: true } url || url.Scheme is not ("https" or "http")

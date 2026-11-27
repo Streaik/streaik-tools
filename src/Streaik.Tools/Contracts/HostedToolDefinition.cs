@@ -21,6 +21,10 @@ public enum ToolCaller { Direct, Programmatic }
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class McpToolDefinition : HostedToolDefinition
 {
+    /// <summary>Execution relative to the inference provider. Omitted means client.</summary>
+    [JsonPropertyName("execution")]
+    public string? Execution { get; init; }
+
     [JsonPropertyName("server_label")]
     public required string ServerLabel { get; init; }
 
