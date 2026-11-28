@@ -35,9 +35,19 @@ internal static class ToolValidation
                 else if (mcp.RequireApproval is McpApprovalPolicy.Filter) throw new JsonException("Invalid MCP approval filter.");
                 break;
             case SkillsToolDefinition skills: SkillList(skills.Skills); break;
-            case ToolSearchDefinition or ResourceSearchDefinition: break;
+            case ToolSearchDefinition search: SearchModel(search.Model); break;
+            case ResourceSearchDefinition search: SearchModel(search.Model); break;
             default: throw new JsonException("Unsupported hosted tool type.");
         }
+    }
+
+    private static void SearchModel(string? model)
+    {
+        if (model is null) return;
+        var slash = model.IndexOf('/');
+        if (model.Length > 512 || slash <= 0 || slash == model.Length - 1 || model.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+            || model[..slash].Any(c => !char.IsAsciiLetterLower(c) && !char.IsAsciiDigit(c) && c != '-'))
+            throw new JsonException("Use a qualified search model ID: provider/model.");
     }
 
     internal static void Headers(IReadOnlyDictionary<string, string>? headers)

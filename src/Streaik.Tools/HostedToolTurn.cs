@@ -25,21 +25,27 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private readonly string prefix;
     private readonly ConcurrentDictionary<string, McpDiscoveredTool> remote = new(StringComparer.Ordinal);
     private readonly HostedFunction[] builtIns;
+    private readonly HostedSearch search;
+    private readonly string? toolSearchModel;
+    private readonly string? resourceSearchModel;
     public string? Instructions { get; }
 
     private HostedToolTurn(ToolCaller caller, SkillToolSet? skills, McpToolSession session, McpToolDefinition[] servers,
-        bool searchTools, bool searchResources, string prefix)
+        bool searchTools, bool searchResources, string prefix, HostedSearch search, string? toolSearchModel, string? resourceSearchModel)
     {
         this.caller = caller;
         this.skills = skills;
         this.session = session;
         this.prefix = prefix;
+        this.search = search;
+        this.toolSearchModel = toolSearchModel;
+        this.resourceSearchModel = resourceSearchModel;
         var functions = skills?.Describe(caller).Select(f => new HostedFunction(prefix + f.Name, f.Description, f.InputSchema)).ToList() ?? [];
         if (searchTools && servers.Length != 0)
-            functions.Add(Function(ToolSearch, "Find and load allowed MCP tools by keyword.", "goal"));
+            functions.Add(Function(ToolSearch, "Find and load allowed MCP tools relevant to a goal.", "goal"));
         if (searchResources && servers.Length != 0)
         {
-            functions.Add(Function(ResourceSearch, "Find MCP resources and resource templates by server label and keyword. Does not read content.", "server_label", "query"));
+            functions.Add(Function(ResourceSearch, "Find relevant MCP resources and resource templates by server label. Does not read content.", "server_label", "query"));
             functions.Add(Function(ResourceRead, "Read an MCP resource by server label and exact resource URI.", "server_label", "uri"));
         }
         builtIns = functions.ToArray();
@@ -57,7 +63,8 @@ public sealed class HostedToolTurn : IAsyncDisposable
     }
 
     public static async Task<HostedToolTurn> CreateAsync(IReadOnlyList<HostedToolDefinition> definitions, ToolCaller caller,
-        HostedToolAccess access, CancellationToken cancellationToken = default, bool autoToolSearch = true, string functionPrefix = "")
+        HostedToolAccess access, CancellationToken cancellationToken = default, bool autoToolSearch = true, string functionPrefix = "",
+        string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null)
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ArgumentNullException.ThrowIfNull(access);
@@ -69,12 +76,16 @@ public sealed class HostedToolTurn : IAsyncDisposable
         var skills = configuredSkills.Length == 0 ? null : await SkillToolSet.LoadAsync(configuredSkills[0], access.ResolveSkill, cancellationToken);
         var servers = active.OfType<McpToolDefinition>().ToArray();
         if (servers.Length != 0 && access.AuthorizeMcp is null) throw new UnauthorizedAccessException("The host has not configured MCP access.");
-        var search = active.OfType<ToolSearchDefinition>().Any()
+        var toolSearch = active.OfType<ToolSearchDefinition>().ToArray();
+        var resourceSearch = active.OfType<ResourceSearchDefinition>().ToArray();
+        if (toolSearch.Length > 1 || resourceSearch.Length > 1) throw new JsonException("Use a single descriptor per search kind and caller.");
+        var search = toolSearch.Length != 0
             || autoToolSearch && !definitions.OfType<ToolSearchDefinition>().Any() && servers.Any(server => server.DeferLoading == true);
         var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny, access.CreateMcpHandler);
         try
         {
-            var turn = new HostedToolTurn(caller, skills, session, servers, search, active.OfType<ResourceSearchDefinition>().Any(), functionPrefix);
+            var turn = new HostedToolTurn(caller, skills, session, servers, search, resourceSearch.Length != 0, functionPrefix,
+                new(defaultSearchModel, resolveSearchModel), toolSearch.FirstOrDefault()?.Model, resourceSearch.FirstOrDefault()?.Model);
             foreach (var tool in await session.DiscoverAsync(cancellationToken)) turn.Expose(tool);
             return turn;
         }
@@ -109,7 +120,11 @@ public sealed class HostedToolTurn : IAsyncDisposable
         }
 
         if (dispatched && outcome is McpCallOutcome.Completed completed)
-            await observe(activity with { Output = completed.Output });
+        {
+            if ((name == prefix + ToolSearch || name == prefix + ResourceSearch) && completed.Output.TryGetProperty("error", out var error))
+                await observe(activity with { Error = error.GetString() });
+            else await observe(activity with { Output = completed.Output });
+        }
         return outcome;
     }
 
@@ -122,7 +137,15 @@ public sealed class HostedToolTurn : IAsyncDisposable
         {
             var goal = Argument(input, "goal");
             if (dispatch is not null) await dispatch();
-            var selected = await session.SearchAsync(goal, limit: 10, cancellationToken: ct);
+            IReadOnlyList<McpDiscoveredTool> selected;
+            try
+            {
+                selected = await search.ResolveAsync(toolSearchModel, ct) is { } inference
+                    ? await session.SelectToolsAsync(10, (candidates, token) => HostedSearch.SelectAsync(inference.Route, inference.Model, goal,
+                        "Select only relevant tools from the supplied catalog.", candidates, 10, token), ct)
+                    : await session.SearchAsync(goal, limit: 10, cancellationToken: ct);
+            }
+            catch (HostedSearchException error) { return SearchError(error); }
             return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { selectedTools = selected.Select(tool =>
             {
                 var function = Describe(Expose(tool), tool);
@@ -133,8 +156,15 @@ public sealed class HostedToolTurn : IAsyncDisposable
         {
             var server = Argument(input, "server_label");
             var query = Argument(input, "query");
-            var result = await session.SearchResourcesAsync(server, query, limit: 20, dispatch, ct);
-            return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { resources = result.Resources, resourceTemplates = result.ResourceTemplates }, McpJsonUtilities.DefaultOptions));
+            try
+            {
+                var inference = await search.ResolveAsync(resourceSearchModel, ct);
+                var result = await session.SearchResourcesAsync(server, query, limit: 20, dispatch, ct, inference is { } model
+                    ? (candidates, token) => HostedSearch.SelectAsync(model.Route, model.Model, query,
+                        "Select only relevant resources and resource templates from the supplied catalog.", candidates, 20, token) : null);
+                return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { resources = result.Resources, resourceTemplates = result.ResourceTemplates }, McpJsonUtilities.DefaultOptions));
+            }
+            catch (HostedSearchException error) { return SearchError(error); }
         }
         if (name == prefix + ResourceRead)
         {
@@ -146,6 +176,9 @@ public sealed class HostedToolTurn : IAsyncDisposable
         if (dispatch is not null) await dispatch();
         return new McpCallOutcome.Completed(skills!.Invoke(name[prefix.Length..], caller, input, ct));
     }
+
+    private static McpCallOutcome.Completed SearchError(HostedSearchException error) =>
+        new(JsonSerializer.SerializeToElement(new { isError = true, error = error.Message }));
 
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken ct = default) => session.ResumeApprovedAsync(approval, ct);
 

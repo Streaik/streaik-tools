@@ -58,10 +58,18 @@ public sealed class SkillsToolDefinition : HostedToolDefinition
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class ToolSearchDefinition : HostedToolDefinition;
+public sealed class ToolSearchDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Model { get; init; }
+}
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class ResourceSearchDefinition : HostedToolDefinition;
+public sealed class ResourceSearchDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Model { get; init; }
+}
 
 [JsonConverter(typeof(SkillDefinitionConverter))]
 public abstract class SkillDefinition;

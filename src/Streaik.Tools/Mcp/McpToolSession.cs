@@ -92,6 +92,34 @@ public sealed class McpToolSession : IAsyncDisposable
         }, cancellationToken);
     }
 
+    internal Task<IReadOnlyList<McpDiscoveredTool>> SelectToolsAsync(int limit,
+        Func<IReadOnlyList<SearchEvidence>, CancellationToken, Task<IReadOnlyList<int>>> select, CancellationToken ct) =>
+        RunAsync<IReadOnlyList<McpDiscoveredTool>>(async token =>
+        {
+            List<McpDiscoveredTool> candidates = [];
+            foreach (var server in servers.Values.Where(server => server.Definition.DeferLoading == true && server.Definition.Allows(Caller)))
+            {
+                var catalog = await CatalogAsync(server, token);
+                var grant = await AccessAsync(server, token);
+                candidates.AddRange(catalog.Values.Where(tool => grant.ToolNames?.Contains(tool.Name, StringComparer.Ordinal) != false)
+                    .Take(1024 - candidates.Count));
+                if (candidates.Count == 1024) break;
+            }
+            if (candidates.Count == 0) return [];
+            var ranked = await select(candidates.Select(tool => new SearchEvidence(tool.Name, tool.Name, tool.Description, tool.ServerLabel)).ToArray(), token);
+            token.ThrowIfCancellationRequested();
+            List<McpDiscoveredTool> selected = [];
+            foreach (var tool in ranked.Select(index => candidates[index]).Take(limit))
+            {
+                var server = Find(tool.ServerLabel);
+                var grant = await AccessAsync(server, token);
+                if (grant.ToolNames?.Contains(tool.Name, StringComparer.Ordinal) == false) continue;
+                server.Exposed.Add(tool.Name);
+                selected.Add(tool);
+            }
+            return selected;
+        }, ct);
+
     /// <summary>Executes an exposed remote tool. A review-required outcome contains input and output for the user only.</summary>
     public Task<McpCallOutcome> InvokeAsync(string serverLabel, string name, string callId, JsonElement input,
         CancellationToken cancellationToken = default) => InvokeCoreAsync(serverLabel, name, callId, input, false, null, cancellationToken);
@@ -161,7 +189,8 @@ public sealed class McpToolSession : IAsyncDisposable
         CancellationToken cancellationToken = default) => SearchResourcesAsync(serverLabel, query, limit, null, cancellationToken);
 
     internal Task<McpResourceSearchResult> SearchResourcesAsync(string serverLabel, string query, int limit,
-        Func<Task>? dispatch, CancellationToken cancellationToken)
+        Func<Task>? dispatch, CancellationToken cancellationToken,
+        Func<IReadOnlyList<SearchEvidence>, CancellationToken, Task<IReadOnlyList<int>>>? select = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(query.Length, 512);
@@ -175,17 +204,25 @@ public sealed class McpToolSession : IAsyncDisposable
             {
                 var page = await client.ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct);
                 return (page.Resources, page.NextCursor);
-            }, (Resource item) => item.Uri, item => Match(item.Uri, item.Name, item.Description), limit);
+            }, (Resource item) => item.Uri, item => ForAssistant(item.Annotations) && (select is not null || Match(item.Uri, item.Name, item.Description)), select is null ? limit : 512);
             var templates = await CollectAsync(async cursor =>
             {
                 var page = await client.ListResourceTemplatesAsync(new ListResourceTemplatesRequestParams { Cursor = cursor }, ct);
                 return (page.ResourceTemplates, page.NextCursor);
-            }, (ResourceTemplate item) => item.UriTemplate, item => Match(item.UriTemplate, item.Name, item.Description), limit);
-            return new McpResourceSearchResult(resources, templates);
+            }, (ResourceTemplate item) => item.UriTemplate, item => ForAssistant(item.Annotations) && (select is not null || Match(item.UriTemplate, item.Name, item.Description)), select is null ? limit : 512);
+            if (select is null || resources.Count + templates.Count == 0) return new McpResourceSearchResult(resources, templates);
+            var candidates = resources.Select(item => new SearchEvidence(item.Uri, item.Name, item.Description, "resource"))
+                .Concat(templates.Select(item => new SearchEvidence(item.UriTemplate, item.Name, item.Description, "template"))).ToArray();
+            var ranked = await select(candidates, ct);
+            ct.ThrowIfCancellationRequested();
+            return new McpResourceSearchResult(ranked.Where(index => index < resources.Count).Take(limit).Select(index => resources[index]).ToArray(),
+                ranked.Where(index => index >= resources.Count).Take(limit).Select(index => templates[index - resources.Count]).ToArray());
 
             bool Match(params string?[] fields) => fields.Any(field => field?.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) == true);
         }, cancellationToken);
     }
+
+    private static bool ForAssistant(Annotations? annotations) => annotations?.Audience is not { Count: > 0 } roles || roles.Contains(Role.Assistant);
 
     private static async Task<IReadOnlyList<T>> CollectAsync<T>(Func<string?, Task<(IList<T> Entries, string? Next)>> read,
         Func<T, string> key, Func<T, bool> match, int limit)
