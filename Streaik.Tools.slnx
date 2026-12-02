@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Streaik.Tools/Streaik.Tools.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Streaik.Tools.Tests/Streaik.Tools.Tests.csproj" />
+  </Folder>
+</Solution>
