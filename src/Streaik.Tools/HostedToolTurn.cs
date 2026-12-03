@@ -76,15 +76,21 @@ public sealed class HostedToolTurn : IAsyncDisposable
         var active = definitions.Where(tool => tool.Allows(caller)).ToArray();
         var configuredSkills = active.OfType<SkillsToolDefinition>().ToArray();
         if (configuredSkills.Length > 1) throw new JsonException("Use a single skills descriptor per execution host and caller.");
-        var skills = configuredSkills.Length == 0 ? null : await SkillToolSet.LoadAsync(configuredSkills[0], access.ResolveSkill, cancellationToken);
-        var servers = active.OfType<McpToolDefinition>().ToArray();
-        if (servers.Length != 0 && access.AuthorizeMcp is null) throw new UnauthorizedAccessException("The host has not configured MCP access.");
+        var plugins = await PluginPackages.ReadAsync(active.OfType<PluginsToolDefinition>().ToArray(), cancellationToken);
+        var skills = configuredSkills.Length == 0 && plugins.Skills.Count == 0 ? null : await SkillToolSet.LoadWithPluginsAsync(
+            configuredSkills.SingleOrDefault(), plugins.Skills, access.ResolveSkill, cancellationToken);
+        var explicitServers = active.OfType<McpToolDefinition>().ToArray();
+        if (explicitServers.Length != 0 && access.AuthorizeMcp is null) throw new UnauthorizedAccessException("The host has not configured MCP access.");
+        var explicitLabels = explicitServers.Select(server => server.ServerLabel).ToHashSet(StringComparer.Ordinal);
+        var pluginServers = access.AuthorizeMcp is null ? [] : plugins.Servers.Where(server => !explicitLabels.Contains(server.ServerLabel)).ToArray();
+        McpToolDefinition[] servers = [.. explicitServers, .. pluginServers];
         var toolSearch = active.OfType<ToolSearchDefinition>().ToArray();
         var resourceSearch = active.OfType<ResourceSearchDefinition>().ToArray();
         if (toolSearch.Length > 1 || resourceSearch.Length > 1) throw new JsonException("Use a single descriptor per search kind and caller.");
         var search = toolSearch.Length != 0
             || autoToolSearch && !definitions.OfType<ToolSearchDefinition>().Any() && servers.Any(server => server.DeferLoading == true);
-        var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny, access.CreateMcpHandler);
+        var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny, access.CreateMcpHandler,
+            pluginServers.Select(server => server.ServerLabel).ToHashSet(StringComparer.Ordinal));
         try
         {
             var tools = await session.DiscoverAsync(cancellationToken);
@@ -95,6 +101,17 @@ public sealed class HostedToolTurn : IAsyncDisposable
             return turn;
         }
         catch { await session.DisposeAsync(); throw; }
+    }
+
+    /// <summary>Resolve a current server binding for an authenticated continuation. This does not connect to MCP.</summary>
+    public static async Task<McpToolDefinition?> FindMcpAsync(IEnumerable<HostedToolDefinition> definitions, string label, ToolCaller caller,
+        CancellationToken ct = default)
+    {
+        var active = definitions.Where(tool => tool.Allows(caller)).ToArray();
+        var direct = active.OfType<McpToolDefinition>().SingleOrDefault(server => server.ServerLabel == label);
+        if (direct is not null || !label.Contains('/')) return direct;
+        var packages = await PluginPackages.ReadAsync(active.OfType<PluginsToolDefinition>().ToArray(), ct, loadSkills: false);
+        return packages.Servers.SingleOrDefault(server => server.ServerLabel == label);
     }
 
     public IReadOnlyList<HostedFunction> Functions() => [.. builtIns, .. remote.OrderBy(pair => pair.Key, StringComparer.Ordinal)

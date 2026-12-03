@@ -33,6 +33,10 @@ public sealed class McpToolSession : IAsyncDisposable
     /// <param name="handlerFactory">Optional trusted per-connection handler. Must not redirect, retry sends, or install ambient credentials. The session owns it.</param>
     public McpToolSession(IEnumerable<McpToolDefinition> definitions, ToolCaller caller, McpEndpointAuthorizer authorize,
         Func<Uri, HttpMessageHandler>? handlerFactory = null)
+        : this(definitions, caller, authorize, handlerFactory, null) { }
+
+    internal McpToolSession(IEnumerable<McpToolDefinition> definitions, ToolCaller caller, McpEndpointAuthorizer authorize,
+        Func<Uri, HttpMessageHandler>? handlerFactory, IReadOnlySet<string>? optionalServers)
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ArgumentNullException.ThrowIfNull(authorize);
@@ -46,7 +50,7 @@ public sealed class McpToolSession : IAsyncDisposable
             // Clone caller-owned collections so policy cannot change mid-turn.
             var copy = JsonSerializer.Deserialize<HostedToolDefinition>(
                 JsonSerializer.SerializeToElement<HostedToolDefinition>(definition, HostedToolsJson.Options), HostedToolsJson.Options)!;
-            if (!servers.TryAdd(definition.ServerLabel, new Server((McpToolDefinition)copy)))
+            if (!servers.TryAdd(definition.ServerLabel, new Server((McpToolDefinition)copy, optionalServers?.Contains(definition.ServerLabel) == true)))
                 throw new ArgumentException("MCP server labels must be distinct.", nameof(definitions));
         }
     }
@@ -60,10 +64,15 @@ public sealed class McpToolSession : IAsyncDisposable
             var matches = new List<McpDiscoveredTool>();
             foreach (var server in servers.Values.Where(s => s.Definition.DeferLoading != true && s.Definition.Allows(Caller)))
             {
-                var catalog = await CatalogAsync(server, ct);
-                matches.AddRange(catalog.Values);
-                server.Exposed.UnionWith(catalog.Keys);
+                try
+                {
+                    var catalog = await CatalogAsync(server, ct);
+                    matches.AddRange(catalog.Values);
+                    server.Exposed.UnionWith(catalog.Keys);
+                }
+                catch (Exception error) when (OptionalFailure(server, error, cancellationToken)) { server.DiscoveryFailed = true; }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return matches;
         }, cancellationToken);
 
@@ -191,24 +200,29 @@ public sealed class McpToolSession : IAsyncDisposable
         RunAsync<IReadOnlyList<McpResourceCatalog>>(async ct =>
         {
             List<McpResourceCatalog> catalogs = [];
-            foreach (var server in servers.Values.Where(server => server.Definition.Allows(Caller)))
+            foreach (var server in servers.Values.Where(server => !server.DiscoveryFailed && server.Definition.Allows(Caller)))
             {
-                var grant = await AccessAsync(server, ct);
-                if (!grant.AllowResources) continue;
-                var client = await ClientAsync(server, grant, ct);
-                if (client.ServerCapabilities.Resources is null) continue;
-                var resources = await CollectInlineAsync(async cursor =>
+                try
                 {
-                    var page = await client.ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct);
-                    return (page.Resources, page.NextCursor);
-                }, (Resource item) => item.Uri, item => item.Uri.Length <= 8192 && Uri.TryCreate(item.Uri, UriKind.Absolute, out _) && ForAssistant(item.Annotations));
-                var templates = await CollectInlineAsync(async cursor =>
-                {
-                    var page = await client.ListResourceTemplatesAsync(new ListResourceTemplatesRequestParams { Cursor = cursor }, ct);
-                    return (page.ResourceTemplates, page.NextCursor);
-                }, (ResourceTemplate item) => item.UriTemplate, item => item.UriTemplate.Length is > 0 and <= 8192 && ForAssistant(item.Annotations));
-                catalogs.Add(new(server.Definition.ServerLabel, resources, templates));
+                    var grant = await AccessAsync(server, ct);
+                    if (!grant.AllowResources) continue;
+                    var client = await ClientAsync(server, grant, ct);
+                    if (client.ServerCapabilities.Resources is null) continue;
+                    var resources = await CollectInlineAsync(async cursor =>
+                    {
+                        var page = await client.ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct);
+                        return (page.Resources, page.NextCursor);
+                    }, (Resource item) => item.Uri, item => item.Uri.Length <= 8192 && Uri.TryCreate(item.Uri, UriKind.Absolute, out _) && ForAssistant(item.Annotations));
+                    var templates = await CollectInlineAsync(async cursor =>
+                    {
+                        var page = await client.ListResourceTemplatesAsync(new ListResourceTemplatesRequestParams { Cursor = cursor }, ct);
+                        return (page.ResourceTemplates, page.NextCursor);
+                    }, (ResourceTemplate item) => item.UriTemplate, item => item.UriTemplate.Length is > 0 and <= 8192 && ForAssistant(item.Annotations));
+                    catalogs.Add(new(server.Definition.ServerLabel, resources, templates));
+                }
+                catch (Exception error) when (OptionalFailure(server, error, cancellationToken)) { /* Keep other MCP catalogs. */ }
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return catalogs;
         }, cancellationToken);
 
@@ -423,8 +437,13 @@ public sealed class McpToolSession : IAsyncDisposable
         finally { gate.Release(); }
     }
 
-    private sealed class Server(McpToolDefinition definition)
+    private static bool OptionalFailure(Server server, Exception error, CancellationToken ct) => server.Optional && !ct.IsCancellationRequested
+        && error is HttpRequestException or McpException or IOException or InvalidDataException or UnauthorizedAccessException or JsonException or OperationCanceledException;
+
+    private sealed class Server(McpToolDefinition definition, bool optional)
     {
+        public bool Optional { get; } = optional;
+        public bool DiscoveryFailed { get; set; }
         public McpToolDefinition Definition { get; } = definition;
         public McpClient? Client { get; set; }
         public Dictionary<string, string>? BoundHeaders { get; set; }

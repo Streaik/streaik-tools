@@ -42,15 +42,7 @@ internal sealed record SkillBundle(string Id, string Name, string Description, s
         if (root.Count(c => c == '/') > 1 || paths.Any(path => path != root.TrimEnd('/') && !path.StartsWith(root, StringComparison.Ordinal)))
             throw new InvalidDataException("The ZIP must contain a single skill folder.");
 
-        (string name, string description, string instructions) metadata;
-        try
-        {
-            var markdown = new UTF8Encoding(false, true).GetString(await ReadEntryAsync(manifest, ct)).TrimStart('\uFEFF');
-            metadata = ParseMarkdown(markdown);
-        }
-        catch (Exception error) when (error is YamlException or DecoderFallbackException)
-        { throw new InvalidDataException("Invalid SKILL.md metadata.", error); }
-        var (name, description, instructions) = metadata;
+        var (name, description, instructions) = await ReadMarkdownAsync(manifest, ct);
         if (root.Length != 0 && root != name + "/") throw new InvalidDataException("The skill folder must match its name in SKILL.md.");
 
         var resources = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -67,7 +59,37 @@ internal sealed record SkillBundle(string Id, string Name, string Description, s
         && !path.Any(c => char.IsControl(c) || c is '\\' or ':')
         && path.Split('/').All(part => !string.IsNullOrWhiteSpace(part) && part is not ("." or ".."));
 
-    private static async Task<byte[]> ReadEntryAsync(ZipArchiveEntry entry, CancellationToken ct)
+    internal static async Task<SkillBundle> ReadPluginSkillAsync(string plugin, string folder,
+        IReadOnlyDictionary<string, ZipArchiveEntry> files, CancellationToken ct)
+    {
+        var root = $"skills/{folder}/";
+        var manifest = files[root + "SKILL.md"];
+        var (name, description, instructions) = await ReadMarkdownAsync(manifest, ct);
+        if (name != folder || description.Length > 1024) throw new InvalidDataException("Invalid plugin skill metadata.");
+        var resources = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        long expanded = manifest.Length;
+        foreach (var (path, entry) in files)
+            if (entry != manifest && path.StartsWith(root, StringComparison.Ordinal))
+            {
+                resources.Add(path[root.Length..], await ReadEntryAsync(entry, ct));
+                expanded += entry.Length;
+            }
+        return new($"{plugin}/{name}", name, description, instructions, resources, expanded);
+    }
+
+    private static async Task<(string Name, string Description, string Instructions)> ReadMarkdownAsync(ZipArchiveEntry manifest, CancellationToken ct)
+    {
+        if (manifest.Length > MaxManifestBytes) throw new InvalidDataException("SKILL.md exceeds its size limit.");
+        try
+        {
+            var markdown = new UTF8Encoding(false, true).GetString(await ReadEntryAsync(manifest, ct)).TrimStart('\uFEFF');
+            return ParseMarkdown(markdown);
+        }
+        catch (Exception error) when (error is YamlException or DecoderFallbackException)
+        { throw new InvalidDataException("Invalid SKILL.md metadata.", error); }
+    }
+
+    internal static async Task<byte[]> ReadEntryAsync(ZipArchiveEntry entry, CancellationToken ct)
     {
         await using var stream = entry.Open();
         var bytes = new byte[checked((int)entry.Length)];

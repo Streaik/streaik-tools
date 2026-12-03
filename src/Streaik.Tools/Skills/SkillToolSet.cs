@@ -37,13 +37,19 @@ public sealed class SkillToolSet
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        return await LoadWithPluginsAsync(definition, [], resolver, cancellationToken);
+    }
+
+    internal static async Task<SkillToolSet> LoadWithPluginsAsync(SkillsToolDefinition? definition, IReadOnlyList<SkillBundle> pluginSkills,
+        SkillArchiveResolver? resolver, CancellationToken cancellationToken)
+    {
         cancellationToken.ThrowIfCancellationRequested();
-        ToolValidation.Validate(definition);
-        var callers = definition.AllowedCallers?.ToArray();
+        if (definition is not null) ToolValidation.Validate(definition);
+        var callers = pluginSkills.Count == 0 ? definition?.AllowedCallers?.ToArray() : null;
         var bundles = new Dictionary<string, SkillBundle>(StringComparer.Ordinal);
-        long expandedRemaining = ExpandedBudget;
+        long expandedRemaining = ExpandedBudget - pluginSkills.Sum(skill => skill.ExpandedBytes);
         long referencedRemaining = ToolValidation.MaxInlineBytes;
-        foreach (var entry in definition.Skills.ToArray())
+        foreach (var entry in definition?.Skills.ToArray() ?? [])
         {
             cancellationToken.ThrowIfCancellationRequested();
             SkillBundle bundle;
@@ -71,6 +77,7 @@ public sealed class SkillToolSet
             expandedRemaining -= bundle.ExpandedBytes;
             if (!bundles.TryAdd(bundle.Id, bundle)) throw new InvalidDataException("Skill IDs must be distinct.");
         }
+        foreach (var skill in pluginSkills) bundles.TryAdd(skill.Id, skill);
         return new(bundles, callers);
     }
 

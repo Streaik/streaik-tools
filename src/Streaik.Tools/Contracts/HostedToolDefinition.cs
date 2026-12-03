@@ -6,6 +6,7 @@ namespace Streaik.Tools;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "type")]
 [JsonDerivedType(typeof(McpToolDefinition), "mcp")]
 [JsonDerivedType(typeof(SkillsToolDefinition), "skills")]
+[JsonDerivedType(typeof(PluginsToolDefinition), "plugins")]
 [JsonDerivedType(typeof(ToolSearchDefinition), "tool_search")]
 [JsonDerivedType(typeof(ResourceSearchDefinition), "resource_search")]
 public abstract class HostedToolDefinition
@@ -55,6 +56,13 @@ public sealed class SkillsToolDefinition : HostedToolDefinition
 {
     [JsonPropertyName("skills")]
     public required IReadOnlyList<SkillDefinition> Skills { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class PluginsToolDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("plugins")]
+    public required IReadOnlyList<InlineSkillSource> Plugins { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -120,7 +128,7 @@ public sealed class SkillReference : SkillDefinition
 public static class HostedToolsJson
 {
     public static JsonSerializerOptions Options { get; } = CreateOptions();
-    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "tool_search" or "resource_search";
+    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "tool_search" or "resource_search";
 
     /// <summary>Reads hosted settings from the named entry inside an API Chat tool schema.</summary>
     public static HostedToolDefinition ParseNamedOptions(string name, JsonElement options)

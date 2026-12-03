@@ -35,6 +35,7 @@ internal static class ToolValidation
                 else if (mcp.RequireApproval is McpApprovalPolicy.Filter) throw new JsonException("Invalid MCP approval filter.");
                 break;
             case SkillsToolDefinition skills: SkillList(skills.Skills); break;
+            case PluginsToolDefinition plugins: ValidatePlugins([plugins]); break;
             case ToolSearchDefinition search: SearchModel(search.Model); break;
             case ResourceSearchDefinition search: SearchModel(search.Model); break;
             default: throw new JsonException("Unsupported hosted tool type.");
@@ -96,6 +97,26 @@ internal static class ToolValidation
         }
     }
 
+    internal static void ValidatePlugins(IEnumerable<PluginsToolDefinition> descriptors)
+    {
+        long characters = 0, bytes = 0;
+        var count = 0;
+        foreach (var descriptor in descriptors)
+        {
+            if (descriptor.Plugins is null || (count += descriptor.Plugins.Count) > 32)
+                throw new JsonException("A turn supports at most 32 plugin archives.");
+            foreach (var plugin in descriptor.Plugins)
+            {
+                if (plugin is not { Type: "base64", MediaType: "application/zip", Data: { } data }
+                    || (characters += data.Length) > MaxInlineCharacters)
+                    throw new JsonException("Plugins must be base64 ZIP archives within the upload limit.");
+                var size = Base64Size(data);
+                if (size > 32 * 1024 * 1024 || (bytes += size) > MaxInlineBytes)
+                    throw new JsonException("Plugin ZIPs exceed the per-package or total upload limit.");
+            }
+        }
+    }
+
     private static int Base64Size(string data)
     {
         int count = 0, padding = 0;
@@ -104,9 +125,9 @@ internal static class ToolValidation
             if (c is ' ' or '\t' or '\r' or '\n') continue;
             count++;
             if (c == '=') { padding++; continue; }
-            if (padding != 0 || !(char.IsAsciiLetterOrDigit(c) || c is '+' or '/')) throw new JsonException("Invalid inline skill base64.");
+            if (padding != 0 || !(char.IsAsciiLetterOrDigit(c) || c is '+' or '/')) throw new JsonException("Invalid inline archive base64.");
         }
-        if (count == 0 || count % 4 != 0 || padding > 2) throw new JsonException("Invalid inline skill base64.");
+        if (count == 0 || count % 4 != 0 || padding > 2) throw new JsonException("Invalid inline archive base64.");
         return count / 4 * 3 - padding;
     }
 }
