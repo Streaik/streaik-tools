@@ -12,6 +12,8 @@ public sealed record McpDiscoveredTool(string ServerLabel, string Name, string? 
 
 public sealed record McpResourceSearchResult(IReadOnlyList<Resource> Resources, IReadOnlyList<ResourceTemplate> ResourceTemplates);
 
+internal sealed record McpResourceCatalog(string ServerLabel, IReadOnlyList<Resource> Resources, IReadOnlyList<ResourceTemplate> ResourceTemplates);
+
 /// <summary>One host turn. It owns the MCP connections and remembers only the catalogs exposed in this turn.</summary>
 public sealed class McpToolSession : IAsyncDisposable
 {
@@ -184,6 +186,40 @@ public sealed class McpToolSession : IAsyncDisposable
     public Task<ListResourceTemplatesResult> ListResourceTemplatesAsync(string serverLabel, string? cursor = null, CancellationToken cancellationToken = default) =>
         RunAsync(async ct => await (await ResourcesClientAsync(serverLabel, ct)).ListResourceTemplatesAsync(new ListResourceTemplatesRequestParams { Cursor = cursor }, ct), cancellationToken);
 
+    /// <summary>Lists bounded metadata only. Tool deferral does not defer the resource catalog.</summary>
+    internal Task<IReadOnlyList<McpResourceCatalog>> DiscoverResourcesAsync(CancellationToken cancellationToken) =>
+        RunAsync<IReadOnlyList<McpResourceCatalog>>(async ct =>
+        {
+            List<McpResourceCatalog> catalogs = [];
+            foreach (var server in servers.Values.Where(server => server.Definition.Allows(Caller)))
+            {
+                var grant = await AccessAsync(server, ct);
+                if (!grant.AllowResources) continue;
+                var client = await ClientAsync(server, grant, ct);
+                if (client.ServerCapabilities.Resources is null) continue;
+                var resources = await CollectInlineAsync(async cursor =>
+                {
+                    var page = await client.ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct);
+                    return (page.Resources, page.NextCursor);
+                }, (Resource item) => item.Uri, item => item.Uri.Length <= 8192 && Uri.TryCreate(item.Uri, UriKind.Absolute, out _) && ForAssistant(item.Annotations));
+                var templates = await CollectInlineAsync(async cursor =>
+                {
+                    var page = await client.ListResourceTemplatesAsync(new ListResourceTemplatesRequestParams { Cursor = cursor }, ct);
+                    return (page.ResourceTemplates, page.NextCursor);
+                }, (ResourceTemplate item) => item.UriTemplate, item => item.UriTemplate.Length is > 0 and <= 8192 && ForAssistant(item.Annotations));
+                catalogs.Add(new(server.Definition.ServerLabel, resources, templates));
+            }
+            return catalogs;
+        }, cancellationToken);
+
+    private static async Task<IReadOnlyList<T>> CollectInlineAsync<T>(Func<string?, Task<(IList<T> Entries, string? Next)>> read,
+        Func<T, string> key, Func<T, bool> match)
+    {
+        try { return await CollectAsync(read, key, match, 64, maxPages: 4, stopOnInvalidCursor: true); }
+        // Some resource servers implement only one of the two independent listing methods.
+        catch (McpProtocolException error) when (error.ErrorCode == McpErrorCode.MethodNotFound) { return []; }
+    }
+
     /// <summary>Searches only the resource metadata of one authorized server. Does not read content.</summary>
     public Task<McpResourceSearchResult> SearchResourcesAsync(string serverLabel, string query, int limit = 20,
         CancellationToken cancellationToken = default) => SearchResourcesAsync(serverLabel, query, limit, null, cancellationToken);
@@ -225,9 +261,9 @@ public sealed class McpToolSession : IAsyncDisposable
     private static bool ForAssistant(Annotations? annotations) => annotations?.Audience is not { Count: > 0 } roles || roles.Contains(Role.Assistant);
 
     private static async Task<IReadOnlyList<T>> CollectAsync<T>(Func<string?, Task<(IList<T> Entries, string? Next)>> read,
-        Func<T, string> key, Func<T, bool> match, int limit)
+        Func<T, string> key, Func<T, bool> match, int limit, int maxPages = 16, bool stopOnInvalidCursor = false)
     {
-        const int maxPages = 16, maxEntries = 1024;
+        const int maxEntries = 1024;
         List<T> results = [];
         HashSet<string> keys = new(StringComparer.Ordinal), cursors = new(StringComparer.Ordinal);
         string? cursor = null;
@@ -238,10 +274,11 @@ public sealed class McpToolSession : IAsyncDisposable
             foreach (var entry in entries)
             {
                 if (++count > maxEntries) return results;
-                if (keys.Add(key(entry)) && match(entry)) results.Add(entry);
+                if (match(entry) && keys.Add(key(entry))) results.Add(entry);
                 if (results.Count == limit) return results;
             }
             if (next is null) break;
+            if (stopOnInvalidCursor && (next.Length is 0 or > 2048 || cursors.Contains(next))) break;
             if (!cursors.Add(next)) throw new InvalidDataException("The MCP resource catalog repeated a page cursor.");
             cursor = next;
         }

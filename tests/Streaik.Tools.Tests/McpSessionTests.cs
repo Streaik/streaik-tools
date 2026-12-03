@@ -95,7 +95,7 @@ public sealed class McpSessionTests
             uri => uri == Endpoint ? a : b);
 
         Assert.Equal("r2", (await session.ListResourcesAsync("docs")).NextCursor);
-        Assert.Single((await session.ListResourceTemplatesAsync("docs")).ResourceTemplates);
+        Assert.Equal(2, (await session.ListResourceTemplatesAsync("docs")).ResourceTemplates.Count);
         Assert.Single((await session.ReadResourceAsync("docs", "https://not-a-network-target.test/content")).Contents);
         await session.ListResourcesAsync("other", "r2");
         Assert.Equal("r2", b.Cursor);
@@ -112,6 +112,61 @@ public sealed class McpSessionTests
             Assert.Null(request.Authorization);
             Assert.Null(request.Region);
         });
+    }
+
+    [Fact]
+    public async Task HostedTurnExposesResourceMetadataAndReadsExpandedTemplatesWithoutEagerlyLoadingDeferredTools()
+    {
+        var fixture = new FakeMcpServer("{\"resources\":{}}");
+        var allowResources = true;
+        var definition = new McpToolDefinition { ServerLabel = "docs", ServerUrl = Endpoint, DeferLoading = true };
+        await using var turn = await HostedToolTurn.CreateAsync([definition], ToolCaller.Direct,
+            new((_, _, _, _) => Grant(new() { AllowResources = allowResources }), CreateMcpHandler: _ => fixture), functionPrefix: "host_");
+
+        Assert.Equal(["host_client_tool_search", "host_read_resource"], turn.Functions().Select(tool => tool.Name));
+        var catalog = DescriptorTests.Element(turn.Instructions!.Split("\n\n")[0]).GetProperty("mcpResourceCatalog");
+        Assert.Equal("host_read_resource", catalog.GetProperty("readTool").GetString());
+        var server = Assert.Single(catalog.GetProperty("servers").EnumerateArray());
+        Assert.Equal("docs", server.GetProperty("server_label").GetString());
+        Assert.Equal(["docs://topic/1", "docs://topic/2", "docs://topic/3"],
+            server.GetProperty("resources").EnumerateArray().Select(item => item.GetProperty("uri").GetString()));
+        Assert.Equal("docs://topic/{id}", Assert.Single(server.GetProperty("resourceTemplates").EnumerateArray()).GetProperty("uriTemplate").GetString());
+        Assert.Equal(2, fixture.Methods.Count(method => method == "resources/list"));
+        Assert.DoesNotContain("resources/read", fixture.Methods);
+        Assert.DoesNotContain("tools/list", fixture.Methods);
+
+        var input = DescriptorTests.Element("""{"server_label":"docs","uri":"docs://topic/expanded"}""");
+        var result = Assert.IsType<McpCallOutcome.Completed>(await turn.InvokeAsync("host_read_resource", "read", input));
+        Assert.Equal("test", result.Output.GetProperty("contents")[0].GetProperty("text").GetString());
+        Assert.Equal("docs://topic/expanded", fixture.ResourceUri);
+        Assert.Single(fixture.Methods, method => method == "initialize");
+        allowResources = false;
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.InvokeAsync("host_read_resource", "denied", input));
+        Assert.Single(fixture.Methods, method => method == "resources/read");
+    }
+
+    [Theory]
+    [InlineData(true)] // Server does not advertise resources.
+    [InlineData(false)] // Host does not grant resources.
+    public async Task HostedTurnDoesNotExposeAResourceToolWithoutCapabilityAndGrant(bool allowResources)
+    {
+        var fixture = allowResources ? new FakeMcpServer("{\"tools\":{}}") : new FakeMcpServer();
+        await using var turn = await HostedToolTurn.CreateAsync([Definition()], ToolCaller.Direct,
+            new((_, _, _, _) => Grant(new() { AllowResources = allowResources, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture));
+        Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
+        Assert.Null(turn.Instructions);
+        Assert.DoesNotContain(fixture.Methods, method => method.StartsWith("resources/", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task HostedResourceSearchKeepsResourceMetadataOutOfInitialInstructions()
+    {
+        var fixture = new FakeMcpServer();
+        await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceSearchDefinition()], ToolCaller.Direct,
+            new((_, _, _, _) => Grant(new() { AllowResources = true }), CreateMcpHandler: _ => fixture));
+        Assert.Equal(["search_resources", "read_resource"], turn.Functions().Select(tool => tool.Name));
+        Assert.DoesNotContain("docs://topic", turn.Instructions);
+        Assert.Empty(fixture.Methods);
     }
 
     [Fact]
@@ -147,7 +202,7 @@ public sealed class McpSessionTests
     private static ValueTask<McpEndpointAccess?> Grant(McpEndpointAccess? grant) => ValueTask.FromResult(grant);
     private static HashSet<string> Names(params string[] names) => new(names, StringComparer.Ordinal);
 
-    private sealed class FakeMcpServer : HttpMessageHandler
+    private sealed class FakeMcpServer(string capabilities = "{\"tools\":{},\"resources\":{}}") : HttpMessageHandler
     {
         public List<string> Methods { get; } = [];
         public List<(string Url, string? Authorization, string? Region)> Requests { get; } = [];
@@ -173,13 +228,13 @@ public sealed class McpSessionTests
             json.TryGetProperty("params", out var parameters);
             var result = method switch
             {
-                "initialize" => """{"protocolVersion":"2025-06-18","capabilities":{"tools":{},"resources":{}},"serverInfo":{"name":"test","version":"1"}}""",
+                "initialize" => $$$"""{"protocolVersion":"2025-06-18","capabilities":{{{capabilities}}},"serverInfo":{"name":"test","version":"1"}}""",
                 "tools/list" => parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("cursor", out _)
                     ? """{"tools":[{"name":"hidden","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}"""
                     : """{"nextCursor":"t2","tools":[{"name":"find","description":"Find notes","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"write","inputSchema":{"type":"object"}}]}""",
                 "tools/call" => Call(parameters),
                 "resources/list" => Resources(parameters),
-                "resources/templates/list" => """{"resourceTemplates":[{"uriTemplate":"docs://topic/{id}","name":"topic"}]}""",
+                "resources/templates/list" => """{"resourceTemplates":[{"uriTemplate":"docs://topic/{id}","name":"topic","annotations":{"audience":["user","assistant"]}},{"uriTemplate":"docs://private/{id}","name":"private","annotations":{"audience":["user"]}}]}""",
                 "resources/read" => Read(parameters),
                 _ => throw new InvalidDataException($"Unexpected MCP method: {method}.")
             };
@@ -198,7 +253,11 @@ public sealed class McpSessionTests
 
         private string Resources(JsonElement parameters)
         {
-            if (parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("cursor", out var cursor)) Cursor = cursor.GetString();
+            if (parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("cursor", out var cursor))
+            {
+                Cursor = cursor.GetString();
+                return """{"resources":[{"uri":"docs://topic/1","name":"duplicate"},{"uri":"docs://topic/2","name":"assistant","annotations":{"audience":["assistant"]}},{"uri":"docs://topic/3","name":"everyone","annotations":{"audience":[]}},{"uri":"docs://private/1","name":"private","annotations":{"audience":["user"]}}],"nextCursor":"r2"}""";
+            }
             return """{"resources":[{"uri":"docs://topic/1","name":"topic"}],"nextCursor":"r2"}""";
         }
 
