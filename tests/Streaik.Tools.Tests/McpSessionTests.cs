@@ -35,6 +35,26 @@ public sealed class McpSessionTests
     }
 
     [Fact]
+    public async Task ReadOnlyAllowlistIsAppliedWhenResumingADeferredCall()
+    {
+        var mock = new FakeMcpServer();
+        var definition = new McpToolDefinition
+        {
+            ServerLabel = "docs", ServerUrl = Endpoint, DeferLoading = true,
+            AllowedTools = new McpAllowedTools.Filter(new() { ReadOnly = true, ToolNames = ["find", "write"] })
+        };
+        await using var session = new McpToolSession([definition], ToolCaller.Direct,
+            (_, _, _, _) => Grant(new() { ToolNames = Names("find", "write", "hidden") }), _ => mock);
+        McpExecutionApproval Decision(string tool) => new("approval", $"call_{tool}", "docs", McpToolSession.EndpointBinding(Endpoint), tool, ToolCaller.Direct, Input);
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => session.ResumeApprovedAsync(Decision("write")));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => session.ResumeApprovedAsync(Decision("hidden")));
+        Assert.Equal(0, mock.Calls);
+        Assert.IsType<McpCallOutcome.Completed>(await session.ResumeApprovedAsync(Decision("find")));
+        Assert.Equal(1, mock.Calls);
+    }
+
+    [Fact]
     public async Task ReviewContainsInputAndOutputAndDoesNotRerunOnApproveOrDeny()
     {
         var mock = new FakeMcpServer();

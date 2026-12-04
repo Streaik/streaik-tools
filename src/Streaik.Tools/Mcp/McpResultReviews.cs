@@ -95,7 +95,14 @@ public sealed class McpResultReviews(int capacity = 128)
     }
 
     /// <summary>Resolve the call only against a declared Responses MCP tool, never against a model-provided URL.</summary>
-    public static McpToolDefinition FromNative(IEnumerable<Dictionary<string, JsonElement>> tools, string server, string name)
+    public static McpToolDefinition FromNative(IEnumerable<Dictionary<string, JsonElement>> tools, string server, string name) =>
+        FromNative(tools, server, name, providerApproval: false);
+
+    /// <summary>Resolve an approval that is relayed to the provider, which enforces the tool's annotations.</summary>
+    public static McpToolDefinition FromNativeProviderApproval(IEnumerable<Dictionary<string, JsonElement>> tools, string server, string name) =>
+        FromNative(tools, server, name, providerApproval: true);
+
+    private static McpToolDefinition FromNative(IEnumerable<Dictionary<string, JsonElement>> tools, string server, string name, bool providerApproval)
     {
         var candidates = tools.Where(fields => fields.GetValueOrDefault("server_label") is
             { ValueKind: JsonValueKind.String } label && label.ValueEquals(server)).ToArray();
@@ -104,14 +111,26 @@ public sealed class McpResultReviews(int capacity = 128)
             || endpoint.Scheme != Uri.UriSchemeHttps && !(endpoint.Scheme == Uri.UriSchemeHttp && PublicMcpAccess.IsLoopbackEndpoint(endpoint))
             || endpoint.UserInfo.Length != 0 || endpoint.Fragment.Length != 0 || fields.ContainsKey("connector_id"))
             throw new UnauthorizedAccessException("The upstream MCP approval must reference one configured HTTPS or local loopback server.");
+        McpAllowedTools allowed = new McpAllowedTools.Names([name]);
         if (fields.GetValueOrDefault("allowed_tools") is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) } filter)
         {
-            if (filter.ValueKind == JsonValueKind.Object && !filter.TryGetProperty("read_only", out _)
-                && filter.TryGetProperty("tool_names", out var names)) filter = names;
-            if (filter.ValueKind != JsonValueKind.Array || !filter.EnumerateArray().Any(tool => tool.ValueKind == JsonValueKind.String && tool.ValueEquals(name)))
-                throw new UnauthorizedAccessException("The upstream MCP tool is not allowed by the configured filter.");
+            if (providerApproval && filter.ValueKind == JsonValueKind.Object)
+            {
+                var options = filter.Deserialize<McpToolFilter>(HostedToolsJson.Options)!;
+                if (options.ToolNames?.Contains(name, StringComparer.Ordinal) == false) throw NotAllowed();
+                allowed = new McpAllowedTools.Filter(new() { ToolNames = [name], ReadOnly = options.ReadOnly });
+            }
+            else
+            {
+                if (filter.ValueKind == JsonValueKind.Object && !filter.TryGetProperty("read_only", out _)
+                    && filter.TryGetProperty("tool_names", out var names)) filter = names;
+                if (filter.ValueKind != JsonValueKind.Array || !filter.EnumerateArray().Any(tool => tool.ValueKind == JsonValueKind.String && tool.ValueEquals(name)))
+                    throw NotAllowed();
+            }
         }
         // The host grant supplies outbound credentials. Do not copy inference or native provider credentials into local execution.
-        return new() { ServerLabel = server, ServerUrl = endpoint, AllowedTools = new McpAllowedTools.Names([name]) };
+        return new() { ServerLabel = server, ServerUrl = endpoint, AllowedTools = allowed };
     }
+
+    private static UnauthorizedAccessException NotAllowed() => new("The upstream MCP tool is not allowed by the configured filter.");
 }
