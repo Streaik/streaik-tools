@@ -301,16 +301,16 @@ public sealed class McpToolSession : IAsyncDisposable
 
     /// <summary>The URI is sent as an MCP resource identifier, never fetched by Streaik.</summary>
     public Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, CancellationToken cancellationToken = default) =>
-        ReadResourceAsync(serverLabel, resourceUri, null, cancellationToken);
+        ReadResourceAsync(serverLabel, resourceUri, null, null, cancellationToken);
 
-    internal Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, Func<Task>? dispatch, CancellationToken cancellationToken)
+    internal Task<ReadResourceResult> ReadResourceAsync(string serverLabel, string resourceUri, System.Text.Json.Nodes.JsonObject? page, Func<Task>? dispatch, CancellationToken cancellationToken)
     {
         if (!Uri.TryCreate(resourceUri, UriKind.Absolute, out _)) throw new ArgumentException("An absolute MCP resource URI is required.", nameof(resourceUri));
         return RunAsync(async ct =>
         {
             var client = await ResourcesClientAsync(serverLabel, ct);
             if (dispatch is not null) await dispatch();
-            return await client.ReadResourceAsync(new ReadResourceRequestParams { Uri = resourceUri }, ct);
+            return await client.ReadResourceAsync(new ReadResourceRequestParams { Uri = resourceUri, Meta = page }, ct);
         }, cancellationToken);
     }
 

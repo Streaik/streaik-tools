@@ -48,7 +48,19 @@ public sealed class HostedToolTurn : IAsyncDisposable
         if (searchResources && servers.Length != 0)
             functions.Add(Function(ResourceSearch, "Find relevant MCP resources and resource templates by server label. Does not read content.", "server_label", "query"));
         if ((searchResources && servers.Length != 0) || resources.Count != 0)
-            functions.Add(Function(ResourceRead, "Read an MCP resource by server label and exact absolute resource URI. Expand template parameters first.", "server_label", "uri"));
+            functions.Add(new(prefix + ResourceRead,
+                "Read an MCP resource by server label and exact absolute resource URI. If supported, pass a limit and use a returned nextCursor from result or content metadata to read more.",
+                JsonSerializer.SerializeToElement(new
+                {
+                    type = "object",
+                    properties = new
+                    {
+                        server_label = new { type = "string" }, uri = new { type = "string" },
+                        cursor = new { type = "string", maxLength = 4096, description = "Optional opaque continuation for this resource." },
+                        limit = new { type = "integer", minimum = 1, maximum = 1000, description = "Optional number of lines or provider-defined items." },
+                    },
+                    required = new[] { "server_label", "uri" }, additionalProperties = false,
+                })));
         builtIns = functions.ToArray();
 
         var sections = new List<string>();
@@ -192,7 +204,20 @@ public sealed class HostedToolTurn : IAsyncDisposable
         {
             var server = Argument(input, "server_label");
             var uri = Argument(input, "uri", 8192);
-            var result = await session.ReadResourceAsync(server, uri, dispatch, ct);
+            JsonObject? page = null;
+            if (input.TryGetProperty("cursor", out _))
+            {
+                var cursor = Argument(input, "cursor", 4096);
+                if (cursor.Any(char.IsControl)) throw new JsonException("Invalid 'cursor' argument.");
+                page = new() { ["cursor"] = cursor };
+            }
+            if (input.TryGetProperty("limit", out var requestedLimit))
+            {
+                if (requestedLimit.ValueKind != JsonValueKind.Number || !requestedLimit.TryGetInt32(out var limit) || limit is < 1 or > 1000)
+                    throw new JsonException("Invalid 'limit' argument.");
+                (page ??= new())["limit"] = limit;
+            }
+            var result = await session.ReadResourceAsync(server, uri, page, dispatch, ct);
             return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(result, McpJsonUtilities.DefaultOptions));
         }
         if (dispatch is not null) await dispatch();

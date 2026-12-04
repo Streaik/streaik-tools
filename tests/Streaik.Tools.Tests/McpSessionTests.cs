@@ -135,10 +135,13 @@ public sealed class McpSessionTests
         Assert.DoesNotContain("resources/read", fixture.Methods);
         Assert.DoesNotContain("tools/list", fixture.Methods);
 
-        var input = DescriptorTests.Element("""{"server_label":"docs","uri":"docs://topic/expanded"}""");
+        var input = DescriptorTests.Element("""{"server_label":"docs","uri":"docs://topic/expanded","cursor":"line:5","limit":5}""");
         var result = Assert.IsType<McpCallOutcome.Completed>(await turn.InvokeAsync("host_read_resource", "read", input));
         Assert.Equal("test", result.Output.GetProperty("contents")[0].GetProperty("text").GetString());
+        Assert.Equal("line:10", result.Output.GetProperty("contents")[0].GetProperty("_meta").GetProperty("nextCursor").GetString());
         Assert.Equal("docs://topic/expanded", fixture.ResourceUri);
+        Assert.Equal("line:5", fixture.ResourcePage.GetProperty("cursor").GetString());
+        Assert.Equal(5, fixture.ResourcePage.GetProperty("limit").GetInt32());
         Assert.Single(fixture.Methods, method => method == "initialize");
         allowResources = false;
         await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.InvokeAsync("host_read_resource", "denied", input));
@@ -209,6 +212,7 @@ public sealed class McpSessionTests
         public int Calls { get; private set; }
         public string? Cursor { get; private set; }
         public string? ResourceUri { get; private set; }
+        public JsonElement ResourcePage { get; private set; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -264,7 +268,8 @@ public sealed class McpSessionTests
         private string Read(JsonElement parameters)
         {
             ResourceUri = parameters.GetProperty("uri").GetString();
-            return """{"contents":[{"uri":"docs://topic/1","text":"test"}]}""";
+            if (parameters.TryGetProperty("_meta", out var meta)) ResourcePage = meta.Clone();
+            return """{"contents":[{"uri":"docs://topic/1","text":"test","_meta":{"nextCursor":"line:10"}}]}""";
         }
     }
 }
