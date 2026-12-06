@@ -115,7 +115,7 @@ public sealed class SkillToolSet
                 $"<skill_resource skill_id=\"{Escape(id)}\" name=\"{Escape(skill.Name)}\" path=\"{Escape(path)}\" mimeType=\"{mimeType}\">\n{text}\n</skill_resource>");
         }
         return Success(new { skillResource = new { skill_id = id, skillName = skill.Name, path, mimeType, encoding = "base64", data = Convert.ToBase64String(bytes) } },
-            $"Binary skill resource {path} from skill {skill.Name}. mimeType={mimeType}. Base64 payload is available in structuredContent.skillResource.data.");
+            $"Binary skill resource {path} from skill {skill.Name}. mimeType={mimeType}.");
     }
 
     private bool Allows(ToolCaller caller) => Enum.IsDefined(caller) && (allowedCallers?.Contains(caller) ?? true);

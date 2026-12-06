@@ -132,7 +132,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
     public bool Owns(string name) => builtIns.Any(f => f.Name == name) || remote.ContainsKey(name);
 
     public Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input, CancellationToken ct = default) =>
-        InvokeCoreAsync(name, callId, input, null, ct);
+        HostedToolFailure.RunAsync(() => InvokeCoreAsync(name, callId, input, null, ct), ct);
 
     public async Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input,
         Func<HostedToolActivity, Task> observe, CancellationToken ct)
@@ -146,18 +146,21 @@ public sealed class HostedToolTurn : IAsyncDisposable
         }
 
         McpCallOutcome outcome;
-        try { outcome = await InvokeCoreAsync(name, callId, input, Dispatch, ct); }
-        catch (Exception) when (dispatched && !ct.IsCancellationRequested)
+        try { outcome = await HostedToolFailure.RunAsync(() => InvokeCoreAsync(name, callId, input, Dispatch, ct), ct); }
+        catch (Exception error) when (dispatched && !ct.IsCancellationRequested)
         {
-            await observe(activity with { Error = "The hosted tool could not complete." });
+            await observe(activity with { Error = error is HostedToolFailure failure ? failure.Message : "The hosted tool could not complete." });
             throw;
         }
 
-        if (dispatched && outcome is McpCallOutcome.Completed completed)
+        if (outcome is McpCallOutcome.Completed completed)
         {
-            if ((name == prefix + ToolSearch || name == prefix + ResourceSearch) && completed.Output.TryGetProperty("error", out var error))
-                await observe(activity with { Error = error.GetString() });
-            else await observe(activity with { Output = completed.Output });
+            if (HostedToolFailure.ResultError(completed.Output) is { } error)
+            {
+                if (!dispatched) await Dispatch();
+                await observe(activity with { Error = error });
+            }
+            else if (dispatched) await observe(activity with { Output = completed.Output });
         }
         return outcome;
     }
@@ -227,7 +230,8 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private static McpCallOutcome.Completed SearchError(HostedSearchException error) =>
         new(JsonSerializer.SerializeToElement(new { isError = true, error = error.Message }));
 
-    public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken ct = default) => session.ResumeApprovedAsync(approval, ct);
+    public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken ct = default) =>
+        HostedToolFailure.RunAsync(() => session.ResumeApprovedAsync(approval, ct), ct);
 
     public ValueTask DisposeAsync() => session.DisposeAsync();
 
