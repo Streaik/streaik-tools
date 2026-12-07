@@ -59,10 +59,14 @@ public sealed class McpToolSession : IAsyncDisposable
 
     /// <summary>Exposes allowed tools from non-deferred servers. Does not connect to deferred servers.</summary>
     public Task<IReadOnlyList<McpDiscoveredTool>> DiscoverAsync(CancellationToken cancellationToken = default) =>
+        DiscoverAsync(includeDeferred: false, cancellationToken: cancellationToken);
+
+    /// <summary>Exposes allowed tools, including deferred declarations when requested by the inference host.</summary>
+    internal Task<IReadOnlyList<McpDiscoveredTool>> DiscoverAsync(bool includeDeferred, CancellationToken cancellationToken) =>
         RunAsync<IReadOnlyList<McpDiscoveredTool>>(async ct =>
         {
             var matches = new List<McpDiscoveredTool>();
-            foreach (var server in servers.Values.Where(s => s.Definition.DeferLoading != true && s.Definition.Allows(Caller)))
+            foreach (var server in servers.Values.Where(s => (includeDeferred || s.Definition.DeferLoading != true) && s.Definition.Allows(Caller)))
             {
                 try
                 {

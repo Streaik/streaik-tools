@@ -143,7 +143,7 @@ public sealed class McpSessionTests
         await using var turn = await HostedToolTurn.CreateAsync([definition], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources }), CreateMcpHandler: _ => fixture), functionPrefix: "host_");
 
-        Assert.Equal(["host_client_tool_search", "host_read_resource"], turn.Functions().Select(tool => tool.Name));
+        Assert.Equal("host_read_resource", Assert.Single(turn.Functions()).Name);
         var catalog = DescriptorTests.Element(turn.Instructions!.Split("\n\n")[0]).GetProperty("mcpResourceCatalog");
         Assert.Equal("host_read_resource", catalog.GetProperty("readTool").GetString());
         var server = Assert.Single(catalog.GetProperty("servers").EnumerateArray());

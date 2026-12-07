@@ -7,7 +7,10 @@ using ModelContextProtocol;
 
 namespace Streaik.Tools;
 
-public sealed record HostedFunction(string Name, string Description, JsonElement InputSchema);
+public sealed record HostedFunction(string Name, string Description, JsonElement InputSchema)
+{
+    public bool? DeferLoading { get; init; }
+}
 
 /// <summary>Host-supplied access. An absent authorizer denies MCP, without affecting inline skills.</summary>
 public sealed record HostedToolAccess(McpEndpointAuthorizer? AuthorizeMcp = null, SkillArchiveResolver? ResolveSkill = null,
@@ -30,6 +33,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private readonly HostedSearch search;
     private readonly string? toolSearchModel;
     private readonly string? resourceSearchModel;
+    private readonly IReadOnlyDictionary<string, bool?> deferByServer;
     public string? Instructions { get; }
 
     private HostedToolTurn(ToolCaller caller, SkillToolSet? skills, McpToolSession session, McpToolDefinition[] servers,
@@ -43,10 +47,11 @@ public sealed class HostedToolTurn : IAsyncDisposable
         this.search = search;
         this.toolSearchModel = toolSearchModel;
         this.resourceSearchModel = resourceSearchModel;
+        deferByServer = servers.ToDictionary(server => server.ServerLabel, server => server.DeferLoading, StringComparer.Ordinal);
         var functions = skills?.Describe(caller).Select(f => new HostedFunction(prefix + f.Name, f.Description, f.InputSchema)).ToList() ?? [];
         if (dateTime)
             functions.Add(Function(CurrentDateTime, "Get the current date and time in UTC."));
-        if (searchTools && servers.Length != 0)
+        if (searchTools)
             functions.Add(Function(ToolSearch, "Find and load allowed MCP tools relevant to a goal.", "goal"));
         if (searchResources && servers.Length != 0)
             functions.Add(Function(ResourceSearch, "Find relevant MCP resources and resource templates by server label. Does not read content.", "server_label", "query"));
@@ -75,13 +80,13 @@ public sealed class HostedToolTurn : IAsyncDisposable
                 JsonSerializer.Serialize(new { mcp_server_labels = servers.Select(server => server.ServerLabel) }));
         else if (resources.Count != 0)
             sections.Add(ResourceInstructions(resources));
-        if (searchTools && servers.Length != 0)
+        if (searchTools)
             sections.Add($"Use {prefix}{ToolSearch} to load deferred MCP tools; use only the exact returned function names.");
         Instructions = sections.Count == 0 ? null : string.Join("\n\n", sections);
     }
 
     public static async Task<HostedToolTurn> CreateAsync(IReadOnlyList<HostedToolDefinition> definitions, ToolCaller caller,
-        HostedToolAccess access, CancellationToken cancellationToken = default, bool autoToolSearch = true, string functionPrefix = "",
+        HostedToolAccess access, CancellationToken cancellationToken = default, string functionPrefix = "",
         string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null)
     {
         ArgumentNullException.ThrowIfNull(definitions);
@@ -103,13 +108,12 @@ public sealed class HostedToolTurn : IAsyncDisposable
         var toolSearch = active.OfType<ToolSearchDefinition>().ToArray();
         var resourceSearch = active.OfType<ResourceSearchDefinition>().ToArray();
         if (toolSearch.Length > 1 || resourceSearch.Length > 1) throw new JsonException("Use a single descriptor per search kind and caller.");
-        var search = toolSearch.Length != 0
-            || autoToolSearch && !definitions.OfType<ToolSearchDefinition>().Any() && servers.Any(server => server.DeferLoading == true);
+        var search = toolSearch.Length != 0;
         var session = new McpToolSession(servers, caller, access.AuthorizeMcp ?? Deny, access.CreateMcpHandler,
             pluginServers.Select(server => server.ServerLabel).ToHashSet(StringComparer.Ordinal));
         try
         {
-            var tools = await session.DiscoverAsync(cancellationToken);
+            var tools = await session.DiscoverAsync(includeDeferred: true, cancellationToken: cancellationToken);
             var resources = resourceSearch.Length == 0 && servers.Length != 0 ? await session.DiscoverResourcesAsync(cancellationToken) : [];
             var turn = new HostedToolTurn(caller, skills, session, servers, active.OfType<DateTimeToolDefinition>().Any(), search, resourceSearch.Length != 0, resources, functionPrefix,
                 new(defaultSearchModel, resolveSearchModel), toolSearch.FirstOrDefault()?.Model, resourceSearch.FirstOrDefault()?.Model);
@@ -262,8 +266,9 @@ public sealed class HostedToolTurn : IAsyncDisposable
         return $"{prefix}mcp_{slug}_{hash}";
     }
 
-    private static HostedFunction Describe(string name, McpDiscoveredTool tool) =>
-        new(name, $"MCP {tool.ServerLabel}/{tool.Name}: {tool.Description}", tool.InputSchema);
+    private HostedFunction Describe(string name, McpDiscoveredTool tool) =>
+        new(name, $"MCP {tool.ServerLabel}/{tool.Name}: {tool.Description}", tool.InputSchema)
+        { DeferLoading = deferByServer[tool.ServerLabel] };
 
     private string ResourceInstructions(IReadOnlyList<McpResourceCatalog> catalogs)
     {
