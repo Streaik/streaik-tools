@@ -139,6 +139,10 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     public bool Owns(string name) => builtIns.Any(f => f.Name == name) || remote.ContainsKey(name);
 
+    /// <summary>The MCP identity of a function exposed in this turn, if it is remote.</summary>
+    public (string ServerLabel, string Name)? McpIdentity(string name) => remote.TryGetValue(name, out var tool)
+        ? (tool.ServerLabel, tool.Name) : null;
+
     public Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input, CancellationToken ct = default) =>
         HostedToolFailure.RunAsync(() => InvokeCoreAsync(name, callId, input, null, ct), ct);
 
