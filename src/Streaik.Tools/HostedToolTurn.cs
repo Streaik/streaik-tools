@@ -16,6 +16,7 @@ public sealed record HostedToolAccess(McpEndpointAuthorizer? AuthorizeMcp = null
 /// <summary>Protocol-independent declarations, instructions, and dispatch for one caller's turn.</summary>
 public sealed class HostedToolTurn : IAsyncDisposable
 {
+    public const string CurrentDateTime = "get_current_date_time";
     public const string ToolSearch = "client_tool_search";
     public const string ResourceSearch = "search_resources";
     public const string ResourceRead = "read_resource";
@@ -32,7 +33,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
     public string? Instructions { get; }
 
     private HostedToolTurn(ToolCaller caller, SkillToolSet? skills, McpToolSession session, McpToolDefinition[] servers,
-        bool searchTools, bool searchResources, IReadOnlyList<McpResourceCatalog> resources, string prefix, HostedSearch search,
+        bool dateTime, bool searchTools, bool searchResources, IReadOnlyList<McpResourceCatalog> resources, string prefix, HostedSearch search,
         string? toolSearchModel, string? resourceSearchModel)
     {
         this.caller = caller;
@@ -43,6 +44,8 @@ public sealed class HostedToolTurn : IAsyncDisposable
         this.toolSearchModel = toolSearchModel;
         this.resourceSearchModel = resourceSearchModel;
         var functions = skills?.Describe(caller).Select(f => new HostedFunction(prefix + f.Name, f.Description, f.InputSchema)).ToList() ?? [];
+        if (dateTime)
+            functions.Add(Function(CurrentDateTime, "Get the current date and time in UTC."));
         if (searchTools && servers.Length != 0)
             functions.Add(Function(ToolSearch, "Find and load allowed MCP tools relevant to a goal.", "goal"));
         if (searchResources && servers.Length != 0)
@@ -86,6 +89,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
         if (definitions.Count > 32) throw new JsonException("A turn supports at most 32 hosted descriptors.");
         foreach (var definition in definitions) ToolValidation.Validate(definition);
         var active = definitions.Where(tool => tool.Allows(caller)).ToArray();
+        if (active.OfType<DateTimeToolDefinition>().Skip(1).Any()) throw new JsonException("Use a single date_time descriptor per caller.");
         var configuredSkills = active.OfType<SkillsToolDefinition>().ToArray();
         if (configuredSkills.Length > 1) throw new JsonException("Use a single skills descriptor per execution host and caller.");
         var plugins = await PluginPackages.ReadAsync(active.OfType<PluginsToolDefinition>().ToArray(), cancellationToken);
@@ -107,7 +111,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
         {
             var tools = await session.DiscoverAsync(cancellationToken);
             var resources = resourceSearch.Length == 0 && servers.Length != 0 ? await session.DiscoverResourcesAsync(cancellationToken) : [];
-            var turn = new HostedToolTurn(caller, skills, session, servers, search, resourceSearch.Length != 0, resources, functionPrefix,
+            var turn = new HostedToolTurn(caller, skills, session, servers, active.OfType<DateTimeToolDefinition>().Any(), search, resourceSearch.Length != 0, resources, functionPrefix,
                 new(defaultSearchModel, resolveSearchModel), toolSearch.FirstOrDefault()?.Model, resourceSearch.FirstOrDefault()?.Model);
             foreach (var tool in tools) turn.Expose(tool);
             return turn;
@@ -170,6 +174,14 @@ public sealed class HostedToolTurn : IAsyncDisposable
         if (remote.TryGetValue(name, out var tool))
             return await session.InvokeBeforeApprovalAsync(tool.ServerLabel, tool.Name, callId, input, dispatch, ct);
         if (!builtIns.Any(f => f.Name == name)) throw new UnauthorizedAccessException("This hosted tool is not exposed.");
+        if (name == prefix + CurrentDateTime)
+        {
+            if (input.ValueKind != JsonValueKind.Object || input.EnumerateObject().MoveNext())
+                throw new JsonException("The current date and time tool takes no arguments.");
+            ct.ThrowIfCancellationRequested();
+            if (dispatch is not null) await dispatch();
+            return new McpCallOutcome.Completed(JsonSerializer.SerializeToElement(new { utcNow = DateTime.UtcNow }));
+        }
         if (name == prefix + ToolSearch)
         {
             var goal = Argument(input, "goal");

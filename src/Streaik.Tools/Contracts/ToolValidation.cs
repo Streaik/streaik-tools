@@ -36,6 +36,7 @@ internal static class ToolValidation
                 break;
             case SkillsToolDefinition skills: SkillList(skills.Skills); break;
             case PluginsToolDefinition plugins: ValidatePlugins([plugins]); break;
+            case DateTimeToolDefinition: break;
             case ToolSearchDefinition search: SearchModel(search.Model); break;
             case ResourceSearchDefinition search: SearchModel(search.Model); break;
             default: throw new JsonException("Unsupported hosted tool type.");
