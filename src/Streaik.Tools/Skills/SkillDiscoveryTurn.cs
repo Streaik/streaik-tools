@@ -12,7 +12,7 @@ public delegate Task<SkillDiscoveryCatalog> SkillCatalogReader(CancellationToken
 
 /// <summary>Catalog discovery and on-demand archive access, separate from configured skills.</summary>
 internal sealed partial class SkillDiscoveryTurn(SkillCatalogReader? list, SkillArchiveResolver? resolve, HostedSearch search,
-    string? model, ToolCaller caller, string prefix) : IDisposable
+    string? model, ToolCaller caller, string prefix, bool readOnly) : IDisposable
 {
     internal const string Discover = "discover_skills";
     internal const string Activate = "activate_discovered_skill";
@@ -25,8 +25,9 @@ internal sealed partial class SkillDiscoveryTurn(SkillCatalogReader? list, Skill
     private long expandedRemaining = SkillToolSet.ExpandedBudget;
     private long downloadRemaining = ToolValidation.MaxInlineBytes;
 
-    internal static HostedFunction Describe(string prefix) => new(prefix + Discover,
-        "Find skills in the caller's authorized catalog. Omit the query to browse. Use an exact returned skill_id to activate a skill.",
+    internal static HostedFunction Describe(string prefix, bool readOnly) => new(prefix + Discover,
+        "Find skills in the caller's authorized catalog. Omit the query to browse." +
+        (readOnly ? "" : " Use an exact returned skill_id to activate a skill."),
         JsonSerializer.Deserialize<JsonElement>("""
         {"type":"object","properties":{"query":{"type":"string","maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}
         """));
@@ -53,6 +54,7 @@ internal sealed partial class SkillDiscoveryTurn(SkillCatalogReader? list, Skill
                 { skill_id = skill.Id, name = skill.Name, description = skill.Description, default_version = skill.DefaultVersion }), incomplete = snapshot.Incomplete });
         }
 
+        if (readOnly) throw new UnauthorizedAccessException("Catalog skill activation and file reads are disabled.");
         var id = input.TryGetProperty("skill_id", out var value) ? ReadString(value, 1025) : "";
         await gate.WaitAsync(ct);
         try
@@ -86,7 +88,7 @@ internal sealed partial class SkillDiscoveryTurn(SkillCatalogReader? list, Skill
     private async Task<SkillDiscoveryCatalog> LoadCatalogAsync(CancellationToken ct)
     {
         if (catalog is not null) return catalog;
-        var result = list is null || resolve is null ? new SkillDiscoveryCatalog([]) : await list(ct);
+        var result = list is null || (!readOnly && resolve is null) ? new SkillDiscoveryCatalog([]) : await list(ct);
         ct.ThrowIfCancellationRequested();
         return catalog = new(result.Skills.Take(SkillDiscoveryCatalog.Limit).Where(skill => skill.Id is { Length: > 0 and <= 1025 })
             .DistinctBy(skill => skill.Id, StringComparer.Ordinal)

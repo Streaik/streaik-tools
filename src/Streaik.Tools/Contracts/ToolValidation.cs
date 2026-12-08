@@ -12,6 +12,8 @@ internal static class ToolValidation
         ArgumentNullException.ThrowIfNull(tool);
         if (tool.AllowedCallers is { } callers && (callers.Count == 0 || callers.Any(caller => !Enum.IsDefined(caller))))
             throw new JsonException("allowed_callers must contain direct or programmatic callers.");
+        if (tool is ApprovableHostedToolDefinition { RequireApproval: McpApprovalPolicy.Filter })
+            throw new JsonException("require_approval must be 'always' or 'never' for this hosted tool.");
         switch (tool)
         {
             case McpToolDefinition mcp:

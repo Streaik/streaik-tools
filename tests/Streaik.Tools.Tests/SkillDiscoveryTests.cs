@@ -65,6 +65,45 @@ public sealed class SkillDiscoveryTests
             await turn.InvokeAsync(name, Guid.NewGuid().ToString("N"), JsonSerializer.SerializeToElement(arguments))).Output;
     }
 
+    [Fact]
+    public async Task Read_only_discovery_can_list_without_a_resolver_and_cannot_activate()
+    {
+        var definition = HostedToolsJson.Parse(JsonSerializer.Deserialize<JsonElement>(
+            """{"type":"skill_discovery","allowed_tools":{"read_only":true},"require_approval":"never"}"""));
+        await using var turn = await HostedToolTurn.CreateAsync([definition], ToolCaller.Direct,
+            new(ListSkills: _ => Task.FromResult(new SkillDiscoveryCatalog([new("openai/packing", "packing-guide", "Packing directions")]))),
+            enforceBuiltInApprovals: true);
+        Assert.Equal("discover_skills", Assert.Single(turn.Functions()).Name);
+        Assert.DoesNotContain("activate_discovered_skill", turn.Instructions);
+        var output = Assert.IsType<McpCallOutcome.Completed>(await turn.InvokeAsync("discover_skills", "find", JsonSerializer.SerializeToElement(new { })));
+        Assert.Equal("openai/packing", output.Output.GetProperty("skills")[0].GetProperty("skill_id").GetString());
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.InvokeAsync("activate_discovered_skill", "activate",
+            JsonSerializer.SerializeToElement(new { skill_id = "openai/packing" })));
+    }
+
+    [Fact]
+    public async Task Approved_activation_allows_reads_of_that_skill_in_the_same_turn_without_a_second_prompt()
+    {
+        var downloads = 0;
+        var access = new HostedToolAccess(ListSkills: _ => Task.FromResult(new SkillDiscoveryCatalog([
+            new("openai/packing", "packing-guide", "Packing directions", "3")
+        ])), ResolveDiscoveredSkill: (_, _) => { downloads++; return ValueTask.FromResult<Stream>(new MemoryStream(Archive("packing-guide"))); });
+        await using var turn = await HostedToolTurn.CreateAsync([new SkillDiscoveryDefinition()], ToolCaller.Direct, access, enforceBuiltInApprovals: true);
+        var browse = Assert.IsType<McpCallOutcome.ApprovalRequired>(await turn.InvokeAsync("discover_skills", "browse", JsonSerializer.SerializeToElement(new { })));
+        Assert.IsType<McpCallOutcome.Completed>(await turn.ResumeApprovedAsync(browse.Approval));
+        var activation = Assert.IsType<McpCallOutcome.ApprovalRequired>(await turn.InvokeAsync("activate_discovered_skill", "activate",
+            JsonSerializer.SerializeToElement(new { skill_id = "openai/packing" })));
+        Assert.Equal(0, downloads);
+        Assert.IsType<McpCallOutcome.Completed>(await turn.ResumeApprovedAsync(activation.Approval));
+        var args = JsonSerializer.SerializeToElement(new { skill_id = "openai/packing", path = "notes.txt" });
+        var contents = Assert.IsType<McpCallOutcome.Completed>(await turn.InvokeAsync("read_discovered_skill_resource", "read", args));
+        Assert.Contains("Label the box.", contents.Output.GetRawText());
+        await using var next = await HostedToolTurn.CreateAsync([new SkillDiscoveryDefinition()], ToolCaller.Direct, access, enforceBuiltInApprovals: true);
+        var blocked = Assert.IsType<McpCallOutcome.Completed>(await next.InvokeAsync("read_discovered_skill_resource", "next", args));
+        Assert.True(blocked.Output.GetProperty("isError").GetBoolean());
+        Assert.Equal(1, downloads);
+    }
+
     private static byte[] Archive(string name)
     {
         using var output = new MemoryStream();

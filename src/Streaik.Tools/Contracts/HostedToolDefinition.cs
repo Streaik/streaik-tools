@@ -70,8 +70,15 @@ public sealed class PluginsToolDefinition : HostedToolDefinition
     public required IReadOnlyList<InlineSkillSource> Plugins { get; init; }
 }
 
+public abstract class ApprovableHostedToolDefinition : DeferredHostedToolDefinition
+{
+    /// <summary>Omission requires approval on transports that support hosted approvals.</summary>
+    [JsonPropertyName("require_approval")]
+    public McpApprovalPolicy? RequireApproval { get; init; }
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class DateTimeToolDefinition : DeferredHostedToolDefinition;
+public sealed class DateTimeToolDefinition : ApprovableHostedToolDefinition;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class ToolSearchDefinition : HostedToolDefinition
@@ -81,17 +88,30 @@ public sealed class ToolSearchDefinition : HostedToolDefinition
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class ResourceSearchDefinition : DeferredHostedToolDefinition
+public sealed class ResourceSearchDefinition : ApprovableHostedToolDefinition
 {
     [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Model { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class SkillDiscoveryDefinition : DeferredHostedToolDefinition
+public sealed class SkillDiscoveryDefinition : ApprovableHostedToolDefinition
 {
     [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Model { get; init; }
+
+    [JsonPropertyName("allowed_tools")]
+    public SkillDiscoveryToolFilter? AllowedTools { get; init; }
+
+    [JsonIgnore]
+    public bool ReadOnly => AllowedTools?.ReadOnly == true;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class SkillDiscoveryToolFilter
+{
+    [JsonPropertyName("read_only")]
+    public bool? ReadOnly { get; init; }
 }
 
 [JsonConverter(typeof(SkillDefinitionConverter))]
