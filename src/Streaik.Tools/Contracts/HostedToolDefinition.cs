@@ -21,8 +21,14 @@ public abstract class HostedToolDefinition
 
 public enum ToolCaller { Direct, Programmatic }
 
+public abstract class DeferredHostedToolDefinition : HostedToolDefinition
+{
+    [JsonPropertyName("defer_loading")]
+    public bool? DeferLoading { get; init; }
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class McpToolDefinition : HostedToolDefinition
+public sealed class McpToolDefinition : DeferredHostedToolDefinition
 {
     /// <summary>Execution relative to the inference provider. Omitted means client.</summary>
     [JsonPropertyName("execution")]
@@ -42,9 +48,6 @@ public sealed class McpToolDefinition : HostedToolDefinition
 
     [JsonPropertyName("headers")]
     public IReadOnlyDictionary<string, string>? Headers { get; init; }
-
-    [JsonPropertyName("defer_loading")]
-    public bool? DeferLoading { get; init; }
 
     [JsonPropertyName("allowed_tools")]
     public McpAllowedTools? AllowedTools { get; init; }
@@ -68,7 +71,7 @@ public sealed class PluginsToolDefinition : HostedToolDefinition
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class DateTimeToolDefinition : HostedToolDefinition;
+public sealed class DateTimeToolDefinition : DeferredHostedToolDefinition;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class ToolSearchDefinition : HostedToolDefinition
@@ -78,14 +81,14 @@ public sealed class ToolSearchDefinition : HostedToolDefinition
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class ResourceSearchDefinition : HostedToolDefinition
+public sealed class ResourceSearchDefinition : DeferredHostedToolDefinition
 {
     [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Model { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed class SkillDiscoveryDefinition : HostedToolDefinition
+public sealed class SkillDiscoveryDefinition : DeferredHostedToolDefinition
 {
     [JsonPropertyName("model"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Model { get; init; }

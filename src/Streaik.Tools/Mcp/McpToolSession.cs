@@ -120,7 +120,6 @@ public sealed class McpToolSession : IAsyncDisposable
                     .Take(1024 - candidates.Count));
                 if (candidates.Count == 1024) break;
             }
-            if (candidates.Count == 0) return [];
             var ranked = await select(candidates.Select(tool => new SearchEvidence(tool.Name, tool.Name, tool.Description, tool.ServerLabel)).ToArray(), token);
             token.ThrowIfCancellationRequested();
             List<McpDiscoveredTool> selected = [];
