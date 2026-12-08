@@ -14,7 +14,7 @@ public sealed class SkillToolSet
 {
     public const string ActivateSkill = "activate_skill";
     public const string ReadSkillResource = "read_skill_resource";
-    private const int ExpandedBudget = 64 * 1024 * 1024;
+    internal const int ExpandedBudget = 64 * 1024 * 1024;
     private const int MaxResourceOutput = 128 * 1024;
     private static readonly IReadOnlyList<SkillFunction> Functions = Array.AsReadOnly(new[]
     {
@@ -60,17 +60,7 @@ public sealed class SkillToolSet
             }
             else if (entry is SkillReference reference && resolver is not null)
             {
-                await using var source = await resolver(reference, cancellationToken);
-                using var zip = new MemoryStream();
-                var buffer = new byte[81920];
-                for (int read; (read = await source.ReadAsync(buffer.AsMemory(), cancellationToken)) != 0;)
-                {
-                    if (read > referencedRemaining) throw new InvalidDataException("Referenced skill ZIPs exceed the download budget.");
-                    referencedRemaining -= read;
-                    zip.Write(buffer, 0, read);
-                }
-                zip.Position = 0;
-                bundle = await SkillBundle.ReadAsync(zip, reference.SkillId, null, expandedRemaining, cancellationToken);
+                (bundle, referencedRemaining) = await LoadReferenceAsync(reference, resolver, expandedRemaining, referencedRemaining, cancellationToken);
             }
             else throw new InvalidOperationException("Referenced skills require a host archive resolver.");
 
@@ -81,12 +71,33 @@ public sealed class SkillToolSet
         return new(bundles, callers);
     }
 
+    internal static async Task<(SkillBundle Bundle, long Remaining)> LoadReferenceAsync(SkillReference reference, SkillArchiveResolver resolver,
+        long expandedRemaining, long downloadRemaining, CancellationToken ct)
+    {
+        await using var source = await resolver(reference, ct);
+        using var zip = new MemoryStream();
+        var buffer = new byte[81920];
+        for (int read; (read = await source.ReadAsync(buffer.AsMemory(), ct)) != 0;)
+        {
+            if (read > downloadRemaining) throw new InvalidDataException("Referenced skill ZIPs exceed the download budget.");
+            downloadRemaining -= read;
+            zip.Write(buffer, 0, read);
+        }
+        zip.Position = 0;
+        return (await SkillBundle.ReadAsync(zip, reference.SkillId, null, expandedRemaining, ct), downloadRemaining);
+    }
+
+    internal static SkillToolSet FromBundle(SkillBundle bundle) => new(new(StringComparer.Ordinal) { [bundle.Id] = bundle }, null);
+
     public IReadOnlyList<SkillSummary> Catalog(ToolCaller caller) => Allows(caller)
         ? bundles.Values.Select(skill => new SkillSummary(skill.Id, skill.Name, skill.Description)).ToArray() : [];
 
     public IReadOnlyList<SkillFunction> Describe(ToolCaller caller) => bundles.Count > 0 && Allows(caller) ? Functions : [];
 
     public JsonElement Invoke(string name, ToolCaller caller, JsonElement input, CancellationToken cancellationToken = default)
+        => Invoke(name, caller, input, ReadSkillResource, cancellationToken);
+
+    internal JsonElement Invoke(string name, ToolCaller caller, JsonElement input, string readFunction, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Allows(caller)) return Error("This caller cannot use skills.");
@@ -99,7 +110,7 @@ public sealed class SkillToolSet
             var list = resourcePaths.Length == 0 ? "<skill_resources />" : string.Join('\n',
                 ["<skill_resources>", .. resourcePaths.Select(path => $"  <file>{Escape(path)}</file>"), "</skill_resources>"]);
             var text = $"<skill_content skill_id=\"{Escape(id)}\" name=\"{Escape(skill.Name)}\">\n{skill.Instructions}\n\n"
-                + "Use read_skill_resource with this skill_id and a relative path from the resource list when you need bundled files referenced by the instructions.\n"
+                + $"Use {readFunction} with this skill_id and a relative path from the resource list when you need bundled files referenced by the instructions.\n"
                 + $"{list}\n</skill_content>";
             return Success(new { skill = new { skill_id = id, name = skill.Name, description = skill.Description, resourcePaths, instructions = skill.Instructions } }, text);
         }
