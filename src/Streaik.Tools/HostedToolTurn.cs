@@ -10,6 +10,7 @@ namespace Streaik.Tools;
 public sealed record HostedFunction(string Name, string Description, JsonElement InputSchema)
 {
     public bool? DeferLoading { get; init; }
+    public bool Async { get; init; }
 }
 
 /// <summary>Host-supplied access. An absent authorizer denies MCP, without affecting inline skills.</summary>
@@ -36,6 +37,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private readonly string? toolSearchModel;
     private readonly string? resourceSearchModel;
     private readonly IReadOnlyDictionary<string, bool?> deferByServer;
+    private readonly HashSet<string> asyncServers;
     public string? Instructions { get; }
 
     private HostedToolTurn(ToolCaller caller, SkillToolSet? skills, McpToolSession session, McpToolDefinition[] servers,
@@ -53,12 +55,13 @@ public sealed class HostedToolTurn : IAsyncDisposable
         resourceSearchModel = resourceSearch?.Model;
         var searchResources = resourceSearch is not null && servers.Length != 0;
         deferByServer = servers.ToDictionary(server => server.ServerLabel, server => server.DeferLoading, StringComparer.Ordinal);
+        asyncServers = servers.Where(server => caller == ToolCaller.Direct && server.Async).Select(server => server.ServerLabel).ToHashSet(StringComparer.Ordinal);
         var functions = skills?.Describe(caller).Select(f => new HostedFunction(prefix + f.Name, f.Description, f.InputSchema)).ToList() ?? [];
         if (discovery is not null)
         {
             // Follow-up operations remain available after the search entry point is loaded.
             var readOnly = discoveryDefinition!.ReadOnly;
-            functions.Add(SkillDiscoveryTurn.Describe(prefix, readOnly) with { DeferLoading = discoveryDefinition.DeferLoading });
+            functions.Add(SkillDiscoveryTurn.Describe(prefix, readOnly) with { DeferLoading = discoveryDefinition.DeferLoading, Async = caller == ToolCaller.Direct && discoveryDefinition.Async });
             if (!readOnly)
             {
                 functions.Add(Function(SkillDiscoveryTurn.Activate, "Load instructions and the file listing for an authorized catalog skill.", "skill_id"));
@@ -66,12 +69,12 @@ public sealed class HostedToolTurn : IAsyncDisposable
             }
         }
         if (dateTime is not null)
-            functions.Add(Function(CurrentDateTime, "Get the current date and time in UTC.") with { DeferLoading = dateTime.DeferLoading });
+            functions.Add(Function(CurrentDateTime, "Get the current date and time in UTC.") with { DeferLoading = dateTime.DeferLoading, Async = caller == ToolCaller.Direct && dateTime.Async });
         if (toolSearch is not null)
             functions.Add(Function(ToolSearch, "Find and load allowed deferred tools relevant to a goal.", "goal"));
         if (searchResources)
             functions.Add(Function(ResourceSearch, "Find relevant MCP resources and resource templates by server label. Does not read content.", "server_label", "query")
-                with { DeferLoading = resourceSearch?.DeferLoading });
+                with { DeferLoading = resourceSearch?.DeferLoading, Async = caller == ToolCaller.Direct && resourceSearch?.Async == true });
         if (searchResources || resources.Count != 0)
             functions.Add(new(prefix + ResourceRead,
                 "Read an MCP resource by server label and exact absolute resource URI. If supported, pass a limit and use a returned nextCursor from result or content metadata to read more.",
@@ -369,7 +372,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     private HostedFunction Describe(string name, McpDiscoveredTool tool) =>
         new(name, $"MCP {tool.ServerLabel}/{tool.Name}: {tool.Description}", tool.InputSchema)
-        { DeferLoading = deferByServer[tool.ServerLabel] };
+        { DeferLoading = deferByServer[tool.ServerLabel], Async = asyncServers.Contains(tool.ServerLabel) };
 
     private string ResourceInstructions(IReadOnlyList<McpResourceCatalog> catalogs)
     {

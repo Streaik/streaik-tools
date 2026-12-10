@@ -11,6 +11,7 @@ namespace Streaik.Tools;
 [JsonDerivedType(typeof(ToolSearchDefinition), "tool_search")]
 [JsonDerivedType(typeof(ResourceSearchDefinition), "resource_search")]
 [JsonDerivedType(typeof(SkillDiscoveryDefinition), "skill_discovery")]
+[JsonDerivedType(typeof(WaitToolDefinition), "wait")]
 public abstract class HostedToolDefinition
 {
     [JsonPropertyName("allowed_callers")]
@@ -25,6 +26,19 @@ public abstract class DeferredHostedToolDefinition : HostedToolDefinition
 {
     [JsonPropertyName("defer_loading")]
     public bool? DeferLoading { get; init; }
+
+    [JsonPropertyName("async"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Async { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class WaitToolDefinition : HostedToolDefinition
+{
+    public const string AnthropicType = "wait_20261101";
+    public const string OpenAIName = "wait_for_tasks";
+
+    [JsonPropertyName("max_wait_seconds"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxWaitSeconds { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
@@ -163,7 +177,7 @@ public sealed class SkillReference : SkillDefinition
 public static class HostedToolsJson
 {
     public static JsonSerializerOptions Options { get; } = CreateOptions();
-    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or "skill_discovery";
+    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or "skill_discovery" or "wait";
 
     /// <summary>Reads hosted settings from the named entry inside an API Chat tool schema.</summary>
     public static HostedToolDefinition ParseNamedOptions(string name, JsonElement options)

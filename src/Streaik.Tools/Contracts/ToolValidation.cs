@@ -17,6 +17,8 @@ internal static class ToolValidation
         switch (tool)
         {
             case McpToolDefinition mcp:
+                if (mcp is { Execution: "server", Async: true })
+                    throw new JsonException("Provider-executed MCP connectors cannot be asynchronous.");
                 if (mcp.Execution is not (null or "client" or "server"))
                     throw new JsonException("MCP execution must be client or server.");
                 if (string.IsNullOrWhiteSpace(mcp.ServerLabel) || mcp.ServerLabel.Any(char.IsControl))
@@ -39,6 +41,10 @@ internal static class ToolValidation
             case SkillsToolDefinition skills: SkillList(skills.Skills); break;
             case PluginsToolDefinition plugins: ValidatePlugins([plugins]); break;
             case DateTimeToolDefinition: break;
+            case WaitToolDefinition wait:
+                if (wait.MaxWaitSeconds is < 1 or > 86400 || wait.AllowedCallers is not null)
+                    throw new JsonException("Invalid hosted wait settings.");
+                break;
             case ToolSearchDefinition search: SearchModel(search.Model); break;
             case ResourceSearchDefinition search: SearchModel(search.Model); break;
             case SkillDiscoveryDefinition discovery: SearchModel(discovery.Model); break;
