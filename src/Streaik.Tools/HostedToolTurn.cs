@@ -200,10 +200,13 @@ public sealed class HostedToolTurn : IAsyncDisposable
     public Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input, CancellationToken ct = default) =>
         HostedToolFailure.RunAsync(() => InvokeCoreAsync(name, callId, input, null, ct), ct);
 
-    public async Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input,
+    public Task<McpCallOutcome> InvokeAsync(string name, string callId, JsonElement input,
+        Func<HostedToolActivity, Task> observe, CancellationToken ct) =>
+        ObserveAsync(new(name, callId, input), dispatch => InvokeCoreAsync(name, callId, input, dispatch, ct), observe, ct);
+
+    private static async Task<McpCallOutcome> ObserveAsync(HostedToolActivity activity, Func<Func<Task>, Task<McpCallOutcome>> invoke,
         Func<HostedToolActivity, Task> observe, CancellationToken ct)
     {
-        var activity = new HostedToolActivity(name, callId, input);
         var dispatched = false;
         async Task Dispatch()
         {
@@ -212,7 +215,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
         }
 
         McpCallOutcome outcome;
-        try { outcome = await HostedToolFailure.RunAsync(() => InvokeCoreAsync(name, callId, input, Dispatch, ct), ct); }
+        try { outcome = await HostedToolFailure.RunAsync(() => invoke(Dispatch), ct); }
         catch (Exception error) when (dispatched && !ct.IsCancellationRequested)
         {
             await observe(activity with { Error = error is HostedToolFailure failure ? failure.Message : "The hosted tool could not complete." });
@@ -340,14 +343,20 @@ public sealed class HostedToolTurn : IAsyncDisposable
         new(JsonSerializer.SerializeToElement(new { isError = true, error = error.Message }));
 
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken ct = default) =>
-        HostedToolFailure.RunAsync(() =>
-        {
-            if (!IsBuiltInApproval(approval.EndpointBinding)) return session.ResumeApprovedAsync(approval, ct);
-            if (approval.Caller != caller || approval.ServerLabel != BuiltInServerLabel ||
-                !builtInApprovalBindings.TryGetValue(approval.ToolName, out var binding) || binding != approval.EndpointBinding)
-                throw new UnauthorizedAccessException("The approved hosted function is no longer available.");
-            return InvokeCoreAsync(approval.ToolName, approval.CallId, approval.Input, null, ct, approved: true);
-        }, ct);
+        HostedToolFailure.RunAsync(() => ResumeCoreAsync(approval, null, ct), ct);
+
+    public Task<McpCallOutcome> ResumeApprovedAsync(string function, McpExecutionApproval approval,
+        Func<HostedToolActivity, Task> observe, CancellationToken ct) =>
+        ObserveAsync(new(function, approval.CallId, approval.Input), dispatch => ResumeCoreAsync(approval, dispatch, ct), observe, ct);
+
+    private Task<McpCallOutcome> ResumeCoreAsync(McpExecutionApproval approval, Func<Task>? dispatch, CancellationToken ct)
+    {
+        if (!IsBuiltInApproval(approval.EndpointBinding)) return session.ResumeApprovedAsync(approval, dispatch, ct);
+        if (approval.Caller != caller || approval.ServerLabel != BuiltInServerLabel ||
+            !builtInApprovalBindings.TryGetValue(approval.ToolName, out var binding) || binding != approval.EndpointBinding)
+            throw new UnauthorizedAccessException("The approved hosted function is no longer available.");
+        return InvokeCoreAsync(approval.ToolName, approval.CallId, approval.Input, dispatch, ct, approved: true);
+    }
 
     public ValueTask DisposeAsync()
     {

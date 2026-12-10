@@ -149,6 +149,9 @@ public sealed class McpToolSession : IAsyncDisposable
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken cancellationToken = default) =>
         InvokeCoreAsync(approval.ServerLabel, approval.ToolName, approval.CallId, approval.Input, true, approval, cancellationToken);
 
+    internal Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, Func<Task>? dispatch, CancellationToken ct) =>
+        InvokeCoreAsync(approval.ServerLabel, approval.ToolName, approval.CallId, approval.Input, true, approval, ct, dispatch);
+
     public static string EndpointBinding(Uri endpoint) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)));
 
     private Task<McpCallOutcome> InvokeCoreAsync(string serverLabel, string name, string callId, JsonElement input,
