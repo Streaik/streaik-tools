@@ -16,6 +16,8 @@ public sealed record McpFormContinuation(string CallId, string ServerLabel, stri
     public bool Accepts(IReadOnlyDictionary<string, JsonElement> answers) => answers.Count == Keys.Count &&
         Keys.All(key => answers.TryGetValue(key, out var answer) && TryReadAnswer(answer, out _));
 
+    public static bool IsAnswer(JsonElement answer) => TryReadAnswer(answer, out _);
+
     internal static bool TryReadAnswer(JsonElement answer, out ElicitResult result)
     {
         result = null!;
