@@ -2,7 +2,7 @@
 
 Shared .NET code for hosted tools. It connects to MCP servers, discovers tools, resources, skills and handles approvals. It also loads reusable Skills and Agent Plugins.
 
-- **MCP** — remote tools, resources and approval policies
+- **MCP** — remote tools, resources, elicitation and approval policies
 - **Search** — discover tools, resources and skills on demand
 - **Skills and Plugins** — reusable instructions, files and plugin packages
 

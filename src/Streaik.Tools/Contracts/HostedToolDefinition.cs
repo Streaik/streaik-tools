@@ -68,6 +68,29 @@ public sealed class McpToolDefinition : DeferredHostedToolDefinition
 
     [JsonPropertyName("require_approval")]
     public McpApprovalPolicy? RequireApproval { get; init; }
+
+    [JsonPropertyName("capabilities"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostedMcpCapabilities? Capabilities { get; init; }
+
+    [JsonIgnore]
+    public bool SupportsFormElicitation => Capabilities?.Elicitation?.Form is not null;
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class HostedMcpCapabilities
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostedMcpElicitationCapabilities? Elicitation { get; init; }
+}
+
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class HostedMcpElicitationCapabilities
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Form { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Url { get; init; }
 }
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]

@@ -21,6 +21,13 @@ internal static class ToolValidation
                     throw new JsonException("Provider-executed MCP connectors cannot be asynchronous.");
                 if (mcp.Execution is not (null or "client" or "server"))
                     throw new JsonException("MCP execution must be client or server.");
+                if (mcp.Execution == "server" && mcp.Capabilities is not null)
+                    throw new JsonException("Client capabilities apply only to hosted MCP connections.");
+                if (mcp.Capabilities?.Elicitation is { } elicitation &&
+                    (!EmptyMarker(elicitation.Form) || !EmptyMarker(elicitation.Url)))
+                    throw new JsonException("MCP elicitation capability markers must be empty objects.");
+                if (mcp.SupportsFormElicitation && mcp.Async)
+                    throw new JsonException("MCP form elicitation requires interactive execution.");
                 if (string.IsNullOrWhiteSpace(mcp.ServerLabel) || mcp.ServerLabel.Any(char.IsControl))
                     throw new JsonException("server_label is required.");
                 if (mcp.ServerUrl is not { IsAbsoluteUri: true } url || url.Scheme is not ("https" or "http")
@@ -51,6 +58,9 @@ internal static class ToolValidation
             default: throw new JsonException("Unsupported hosted tool type.");
         }
     }
+
+    private static bool EmptyMarker(JsonElement? value) => value is null ||
+        value is { ValueKind: JsonValueKind.Object } marker && !marker.EnumerateObject().Any();
 
     private static void SearchModel(string? model)
     {

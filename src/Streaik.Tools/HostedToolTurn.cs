@@ -345,6 +345,9 @@ public sealed class HostedToolTurn : IAsyncDisposable
     public Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, CancellationToken ct = default) =>
         HostedToolFailure.RunAsync(() => ResumeCoreAsync(approval, null, ct), ct);
 
+    public Task<McpCallOutcome> ResumeFormAsync(McpFormContinuation continuation, IReadOnlyDictionary<string, JsonElement> answers,
+        CancellationToken ct = default) => HostedToolFailure.RunAsync(() => session.ResumeFormAsync(continuation, answers, ct), ct);
+
     public Task<McpCallOutcome> ResumeApprovedAsync(string function, McpExecutionApproval approval,
         Func<HostedToolActivity, Task> observe, CancellationToken ct) =>
         ObserveAsync(new(function, approval.CallId, approval.Input), dispatch => ResumeCoreAsync(approval, dispatch, ct), observe, ct);

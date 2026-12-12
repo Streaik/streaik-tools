@@ -16,6 +16,7 @@ public abstract record McpCallOutcome
     public sealed record Completed(JsonElement Output) : McpCallOutcome;
     public sealed record ReviewRequired(McpResultReview Review) : McpCallOutcome;
     public sealed record ApprovalRequired(McpExecutionApproval Approval) : McpCallOutcome;
+    public sealed record InputRequired(McpFormContinuation Continuation, IReadOnlyDictionary<string, JsonElement> Forms) : McpCallOutcome;
 }
 
 public enum McpReviewDecision { Approve, Deny }

@@ -152,10 +152,26 @@ public sealed class McpToolSession : IAsyncDisposable
     internal Task<McpCallOutcome> ResumeApprovedAsync(McpExecutionApproval approval, Func<Task>? dispatch, CancellationToken ct) =>
         InvokeCoreAsync(approval.ServerLabel, approval.ToolName, approval.CallId, approval.Input, true, approval, ct, dispatch);
 
+    /// <summary>Resumes a form issued by this host after the host has consumed its protected continuation.</summary>
+    public Task<McpCallOutcome> ResumeFormAsync(McpFormContinuation continuation, IReadOnlyDictionary<string, JsonElement> answers,
+        CancellationToken cancellationToken = default)
+    {
+        if (!continuation.Accepts(answers)) throw new JsonException("Invalid MCP form answers.");
+        var responses = new Dictionary<string, InputResponse>(StringComparer.Ordinal);
+        foreach (var key in continuation.Keys)
+        {
+            if (!McpFormContinuation.TryReadAnswer(answers[key], out var answer)) throw new JsonException("Invalid MCP form answer.");
+            responses.Add(key, InputResponse.FromElicitResult(answer));
+        }
+        return InvokeCoreAsync(continuation.ServerLabel, continuation.ToolName, continuation.CallId, continuation.Arguments,
+            true, null, cancellationToken, form: continuation, responses: responses);
+    }
+
     public static string EndpointBinding(Uri endpoint) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(endpoint.AbsoluteUri)));
 
     private Task<McpCallOutcome> InvokeCoreAsync(string serverLabel, string name, string callId, JsonElement input,
-        bool approveBeforeExecution, McpExecutionApproval? approved, CancellationToken cancellationToken, Func<Task>? dispatch = null)
+        bool approveBeforeExecution, McpExecutionApproval? approved, CancellationToken cancellationToken, Func<Task>? dispatch = null,
+        McpFormContinuation? form = null, Dictionary<string, InputResponse>? responses = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentException.ThrowIfNullOrWhiteSpace(callId);
@@ -171,29 +187,57 @@ public sealed class McpToolSession : IAsyncDisposable
             var binding = EndpointBinding(server.Definition.ServerUrl);
             if (approved is not null && (approved.Caller != Caller || approved.EndpointBinding != binding))
                 throw new UnauthorizedAccessException("The approved MCP call does not match this host binding.");
-            var catalog = approved is not null ? await CatalogAsync(server, ct) : server.Catalog;
-            if ((approved is null && !server.Exposed.Contains(name)) || catalog?.GetValueOrDefault(name) is not { } tool)
+            var useForms = server.Definition.SupportsFormElicitation;
+            if (useForms && Caller != ToolCaller.Direct) throw new NotSupportedException("Hosted MCP forms require a direct tool call.");
+            if (form is not null && (!useForms || form.Caller != Caller || form.EndpointBinding != binding))
+                throw new UnauthorizedAccessException("The MCP form no longer matches this host binding.");
+            var catalog = approved is not null || form is not null ? await CatalogAsync(server, ct) : server.Catalog;
+            if ((approved is null && form is null && !server.Exposed.Contains(name)) || catalog?.GetValueOrDefault(name) is not { } tool)
                 throw new UnauthorizedAccessException("The MCP tool was not exposed to this caller.");
             var grant = await AccessAsync(server, ct);
             if (grant.ToolNames is { } names && !names.Contains(name, StringComparer.Ordinal))
                 throw new UnauthorizedAccessException("The MCP tool is no longer authorized by this host.");
             var requiresReview = !grant.AllowUnreviewedResults || tool.RequiresReview;
-            if (approved is null && approveBeforeExecution && requiresReview)
+            var executionApproved = approved is not null || form?.ExecutionApproved == true;
+            if (form is not null && requiresReview && (!executionApproved || server.Definition.RequireApproval is McpApprovalPolicy.Never))
+                throw new UnauthorizedAccessException("The MCP form cannot be resumed under the current approval policy.");
+            if (form is null && !executionApproved && approveBeforeExecution && requiresReview)
             {
                 if (server.Definition.RequireApproval is McpApprovalPolicy.Never)
                     throw new UnauthorizedAccessException("Host policy does not allow this MCP tool to run without approval.");
                 return new McpCallOutcome.ApprovalRequired(new(Guid.NewGuid().ToString("N"), callId, serverLabel, binding, name, Caller, arguments));
             }
             var client = await ClientAsync(server, grant, ct);
+            if (useForms && (client.NegotiatedProtocolVersion != McpFormCalls.StatelessProtocol || client.SessionId is not null))
+                throw new NotSupportedException("Hosted MCP forms require a stateless MCP server.");
             if (!executions.Add(callId)) throw new InvalidOperationException("This MCP call ID was already dispatched in this turn.");
-            if (dispatch is not null) await dispatch();
-            var result = await client.CallToolAsync(new CallToolRequestParams { Name = name, Arguments = fields }, ct);
-            var output = JsonSerializer.SerializeToElement(result, McpJsonUtilities.DefaultOptions);
-            if (approved is not null || !requiresReview) return new McpCallOutcome.Completed(output);
+            var credentialBinding = useForms ? CredentialBinding(server.BoundHeaders!) : null;
+            if (form is not null && form.CredentialBinding != credentialBinding)
+                throw new UnauthorizedAccessException("MCP credentials changed since the form was issued.");
+            // A form pause has its own UI. Do not open an activity that cannot finish in this request.
+            if (!useForms && dispatch is not null) await dispatch();
+            var request = new CallToolRequestParams { Name = name, Arguments = fields, RequestState = form?.RequestState, InputResponses = responses };
+            JsonElement output;
+            if (useForms)
+            {
+                await using var transport = new HttpClientTransport(TransportOptions(server.Definition.ServerUrl, server.BoundHeaders!),
+                    server.Http!, ownsHttpClient: false);
+                var raw = await McpFormCalls.CallAsync(transport, request, ct);
+                var outcome = McpFormCalls.Read(raw, new(callId, serverLabel, binding, name, Caller, arguments, credentialBinding!, executionApproved, null, []));
+                if (outcome is not McpCallOutcome.Completed done) return outcome;
+                if (dispatch is not null) await dispatch();
+                output = done.Output;
+            }
+            else output = JsonSerializer.SerializeToElement(await client.CallToolAsync(request, ct), McpJsonUtilities.DefaultOptions);
+            if (executionApproved || !requiresReview) return new McpCallOutcome.Completed(output);
 
             return new McpCallOutcome.ReviewRequired(new(Guid.NewGuid().ToString("N"), callId, serverLabel, binding, name, Caller, arguments, output));
         }, cancellationToken);
     }
+
+    private static string CredentialBinding(Dictionary<string, string> headers) => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(headers.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(pair => new[] { pair.Key.ToLowerInvariant(), pair.Value }))));
 
     public Task<ListResourcesResult> ListResourcesAsync(string serverLabel, string? cursor = null, CancellationToken cancellationToken = default) =>
         RunAsync(async ct => await (await ResourcesClientAsync(serverLabel, ct)).ListResourcesAsync(new ListResourcesRequestParams { Cursor = cursor }, ct), cancellationToken);
@@ -403,18 +447,14 @@ public sealed class McpToolSession : IAsyncDisposable
             AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ConnectTimeout = TimeSpan.FromSeconds(10)
         };
         var http = new HttpClient(new EndpointHandler(endpoint, handler)) { Timeout = OperationTimeout };
-        var transport = new HttpClientTransport(new()
-        {
-            Endpoint = endpoint,
-            Name = "Streaik.Tools",
-            TransportMode = HttpTransportMode.StreamableHttp,
-            AdditionalHeaders = headers,
-            EnableStandaloneGetStream = false
-        }, http, ownsHttpClient: true);
+        var transport = new HttpClientTransport(TransportOptions(endpoint, headers), http, ownsHttpClient: true);
         try
         {
-            var client = await McpClient.CreateAsync(transport, cancellationToken: ct);
+            var options = server.Definition.SupportsFormElicitation && Caller == ToolCaller.Direct
+                ? new McpClientOptions { ClientInfo = McpFormCalls.ClientInfo(), Capabilities = McpFormCalls.ClientCapabilities() } : null;
+            var client = await McpClient.CreateAsync(transport, options, cancellationToken: ct);
             server.BoundHeaders = headers;
+            server.Http = http;
             return server.Client = client;
         }
         catch
@@ -423,6 +463,12 @@ public sealed class McpToolSession : IAsyncDisposable
             throw;
         }
     }
+
+    private static HttpClientTransportOptions TransportOptions(Uri endpoint, Dictionary<string, string> headers) => new()
+    {
+        Endpoint = endpoint, Name = "Streaik.Tools", TransportMode = HttpTransportMode.StreamableHttp,
+        AdditionalHeaders = headers, EnableStandaloneGetStream = false
+    };
 
     public async ValueTask DisposeAsync()
     {
@@ -452,6 +498,7 @@ public sealed class McpToolSession : IAsyncDisposable
         public bool DiscoveryFailed { get; set; }
         public McpToolDefinition Definition { get; } = definition;
         public McpClient? Client { get; set; }
+        public HttpClient? Http { get; set; }
         public Dictionary<string, string>? BoundHeaders { get; set; }
         public Dictionary<string, McpDiscoveredTool>? Catalog { get; set; }
         public HashSet<string> Exposed { get; } = new(StringComparer.Ordinal);
