@@ -140,7 +140,7 @@ public sealed class McpSessionTests
         var fixture = new FakeMcpServer("{\"resources\":{}}");
         var allowResources = true;
         var definition = new McpToolDefinition { ServerLabel = "docs", ServerUrl = Endpoint, DeferLoading = true };
-        await using var turn = await HostedToolTurn.CreateAsync([definition], ToolCaller.Direct,
+        await using var turn = await HostedToolTurn.CreateAsync([definition, new ResourceReadDefinition()], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources }), CreateMcpHandler: _ => fixture), functionPrefix: "host_");
 
         Assert.Equal("host_read_resource", Assert.Single(turn.Functions()).Name);
@@ -174,7 +174,7 @@ public sealed class McpSessionTests
     public async Task HostedTurnDoesNotExposeAResourceToolWithoutCapabilityAndGrant(bool allowResources)
     {
         var fixture = allowResources ? new FakeMcpServer("{\"tools\":{}}") : new FakeMcpServer();
-        await using var turn = await HostedToolTurn.CreateAsync([Definition()], ToolCaller.Direct,
+        await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceReadDefinition()], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture));
         Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
         Assert.Null(turn.Instructions);
@@ -185,7 +185,7 @@ public sealed class McpSessionTests
     public async Task HostedResourceSearchKeepsResourceMetadataOutOfInitialInstructions()
     {
         var fixture = new FakeMcpServer();
-        await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceSearchDefinition()], ToolCaller.Direct,
+        await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceReadDefinition(), new ResourceSearchDefinition()], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = true }), CreateMcpHandler: _ => fixture));
         Assert.Equal(["search_resources", "read_resource"], turn.Functions().Select(tool => tool.Name));
         Assert.DoesNotContain("docs://topic", turn.Instructions);
@@ -193,16 +193,19 @@ public sealed class McpSessionTests
     }
 
     [Theory]
-    [InlineData("client", "server", true)]
-    [InlineData("server", "client", true)]
-    [InlineData("server", "server", false)]
-    public async Task ResourcePolicyDoesNotChangeOrdinaryMcpAndBlocksPendingResourceApprovals(string preference, string location, bool enabled)
+    [InlineData(null, "server")]
+    [InlineData(null, "client")]
+    [InlineData("client", "server")]
+    [InlineData("server", "client")]
+    public async Task WithoutResourceOptInOrdinaryMcpStillWorksAndPendingResourceApprovalsAreBlocked(string? preference, string location)
     {
         var fixture = new FakeMcpServer();
         var access = new HostedToolAccess((_, _, _, _) => Grant(new() { AllowResources = true, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture);
         var search = new ResourceSearchDefinition();
-        await using var turn = await HostedToolTurn.CreateAsync([Definition(), search, new ResourceReadDefinition { Enabled = enabled, Execution = preference }],
-            ToolCaller.Direct, access, enforceBuiltInApprovals: true, resourceExecution: location);
+        HostedToolDefinition[] definitions = preference is null ? [Definition(), search] :
+            [Definition(), search, new ResourceReadDefinition { Execution = preference }];
+        await using var turn = await HostedToolTurn.CreateAsync(definitions, ToolCaller.Direct, access,
+            enforceBuiltInApprovals: true, resourceExecution: location);
         Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
         Assert.Null(turn.Instructions);
         foreach (var name in new[] { HostedToolTurn.ResourceSearch, HostedToolTurn.ResourceRead })

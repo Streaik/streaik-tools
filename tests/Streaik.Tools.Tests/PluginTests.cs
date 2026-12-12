@@ -33,8 +33,10 @@ public sealed class PluginTests
         Assert.Contains("bundled notes", Assert.IsType<McpCallOutcome.Completed>(resource).Output.GetRawText());
     }
 
-    [Fact]
-    public async Task Plugin_mcp_uses_only_endpoint_bound_headers_and_failed_connection_keeps_skills()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Plugin_resource_discovery_requires_opt_in_and_keeps_skills_if_connection_fails(bool optIn)
     {
         var data = Zip(("plugin.json", Manifest), ("skills/summarize/SKILL.md", Skill), ("mcp.json", """
             {"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{
@@ -49,15 +51,16 @@ public sealed class PluginTests
         {
             Assert.Equal("helpers/remote", label);
             Assert.Equal(new Uri("https://example.test/mcp"), endpoint);
-            return ValueTask.FromResult<McpEndpointAccess?>(new() { AllowAllRequestHeaders = true });
+            return ValueTask.FromResult<McpEndpointAccess?>(new() { AllowAllRequestHeaders = true, AllowResources = true });
         }, CreateMcpHandler: _ => new RejectConnection(request =>
         {
             calls++;
             Assert.Equal("public", Assert.Single(request.Headers.GetValues("X-Tenant")));
             Assert.Null(request.Headers.Authorization);
         }));
-        await using var turn = await HostedToolTurn.CreateAsync([definition], ToolCaller.Direct, access);
-        Assert.True(calls > 0);
+        HostedToolDefinition[] tools = optIn ? [definition, new ResourceReadDefinition()] : [definition];
+        await using var turn = await HostedToolTurn.CreateAsync(tools, ToolCaller.Direct, access);
+        Assert.Equal(optIn, calls > 0);
         Assert.Contains(turn.Functions(), tool => tool.Name == "activate_skill");
         Assert.Null(await HostedToolTurn.FindMcpAsync([definition], "helpers/local", ToolCaller.Direct));
         Assert.Null(await HostedToolTurn.FindMcpAsync([definition], "helpers/bad", ToolCaller.Direct));

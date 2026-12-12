@@ -132,22 +132,17 @@ public sealed class ResourceSearchDefinition : ApprovableHostedToolDefinition
     public string? Model { get; init; }
 }
 
-/// <summary>Turn-wide policy for Streaik-managed MCP resources, not a model function.</summary>
+/// <summary>Opts in to Streaik-managed MCP resources, not a model function.</summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class ResourceReadDefinition : HostedToolDefinition
 {
     public const string Kind = "resource_read";
 
-    [JsonPropertyName("enabled"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool? Enabled { get; init; }
-
-    [JsonPropertyName("execution")]
+    [JsonPropertyName("execution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Execution { get; init; }
 
-    public bool AllowsResources(string execution) => Enabled != false && (Execution is null || Execution == execution);
-
     public static bool AllowsResources(IEnumerable<HostedToolDefinition> tools, string execution = "server") =>
-        tools.OfType<ResourceReadDefinition>().All(policy => policy.AllowsResources(execution));
+        tools.OfType<ResourceReadDefinition>().Any(descriptor => (descriptor.Execution ?? "server") == execution);
 
     public static IEnumerable<HostedToolDefinition> ExecutableTools(IEnumerable<HostedToolDefinition> tools, string execution = "server")
     {
