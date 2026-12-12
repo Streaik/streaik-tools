@@ -119,15 +119,14 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     public static async Task<HostedToolTurn> CreateAsync(IReadOnlyList<HostedToolDefinition> definitions, ToolCaller caller,
         HostedToolAccess access, CancellationToken cancellationToken = default, string functionPrefix = "",
-        string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null, bool enforceBuiltInApprovals = false,
-        string resourceExecution = "server")
+        string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null, bool enforceBuiltInApprovals = false)
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ArgumentNullException.ThrowIfNull(access);
         if (definitions.Count > 32) throw new JsonException("A turn supports at most 32 hosted descriptors.");
         foreach (var definition in definitions) ToolValidation.Validate(definition);
         if (definitions.OfType<ResourceReadDefinition>().Skip(1).Any()) throw new JsonException("Use a single resource_read descriptor per turn.");
-        var resourcesAllowed = ResourceReadDefinition.AllowsResources(definitions, resourceExecution);
+        var resourcesAllowed = ResourceReadDefinition.AllowsResources(definitions);
         var active = definitions.Where(tool => tool.Allows(caller)).ToArray();
         if (active.OfType<DateTimeToolDefinition>().Skip(1).Any()) throw new JsonException("Use a single date_time descriptor per caller.");
         var configuredSkills = active.OfType<SkillsToolDefinition>().ToArray();

@@ -141,12 +141,12 @@ public sealed class ResourceReadDefinition : HostedToolDefinition
     [JsonPropertyName("execution"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Execution { get; init; }
 
-    public static bool AllowsResources(IEnumerable<HostedToolDefinition> tools, string execution = "server") =>
-        tools.OfType<ResourceReadDefinition>().Any(descriptor => (descriptor.Execution ?? "server") == execution);
+    public static bool AllowsResources(IEnumerable<HostedToolDefinition> tools) =>
+        tools.Any(tool => tool is ResourceReadDefinition { Execution: null or "client" });
 
-    public static IEnumerable<HostedToolDefinition> ExecutableTools(IEnumerable<HostedToolDefinition> tools, string execution = "server")
+    public static IEnumerable<HostedToolDefinition> ExecutableTools(IEnumerable<HostedToolDefinition> tools)
     {
-        var allowResources = AllowsResources(tools, execution);
+        var allowResources = AllowsResources(tools);
         return tools.Where(tool => tool is not ResourceReadDefinition && (allowResources || tool is not ResourceSearchDefinition));
     }
 
