@@ -119,12 +119,15 @@ public sealed class HostedToolTurn : IAsyncDisposable
 
     public static async Task<HostedToolTurn> CreateAsync(IReadOnlyList<HostedToolDefinition> definitions, ToolCaller caller,
         HostedToolAccess access, CancellationToken cancellationToken = default, string functionPrefix = "",
-        string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null, bool enforceBuiltInApprovals = false)
+        string? defaultSearchModel = null, HostedSearchModelResolver? resolveSearchModel = null, bool enforceBuiltInApprovals = false,
+        string resourceExecution = "server")
     {
         ArgumentNullException.ThrowIfNull(definitions);
         ArgumentNullException.ThrowIfNull(access);
         if (definitions.Count > 32) throw new JsonException("A turn supports at most 32 hosted descriptors.");
         foreach (var definition in definitions) ToolValidation.Validate(definition);
+        if (definitions.OfType<ResourceReadDefinition>().Skip(1).Any()) throw new JsonException("Use a single resource_read descriptor per turn.");
+        var resourcesAllowed = ResourceReadDefinition.AllowsResources(definitions, resourceExecution);
         var active = definitions.Where(tool => tool.Allows(caller)).ToArray();
         if (active.OfType<DateTimeToolDefinition>().Skip(1).Any()) throw new JsonException("Use a single date_time descriptor per caller.");
         var configuredSkills = active.OfType<SkillsToolDefinition>().ToArray();
@@ -146,11 +149,11 @@ public sealed class HostedToolTurn : IAsyncDisposable
         try
         {
             var tools = await session.DiscoverAsync(includeDeferred: true, cancellationToken: cancellationToken);
-            var resources = resourceSearch.Length == 0 && servers.Length != 0 ? await session.DiscoverResourcesAsync(cancellationToken) : [];
+            var resources = resourcesAllowed && resourceSearch.Length == 0 && servers.Length != 0 ? await session.DiscoverResourcesAsync(cancellationToken) : [];
             var selector = new HostedSearch(defaultSearchModel, resolveSearchModel);
             var discovery = skillDiscovery.SingleOrDefault();
             var turn = new HostedToolTurn(caller, skills, session, servers, active.OfType<DateTimeToolDefinition>().SingleOrDefault(),
-                toolSearch.SingleOrDefault(), resourceSearch.SingleOrDefault(), resources, functionPrefix, selector,
+                toolSearch.SingleOrDefault(), resourcesAllowed ? resourceSearch.SingleOrDefault() : null, resources, functionPrefix, selector,
                 discovery is null ? null : new(access.ListSkills, access.ResolveDiscoveredSkill ?? access.ResolveSkill, selector, discovery.Model, caller, functionPrefix, discovery.ReadOnly),
                 discovery, enforceBuiltInApprovals);
             foreach (var tool in tools) turn.Expose(tool);

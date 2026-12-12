@@ -192,6 +192,29 @@ public sealed class McpSessionTests
         Assert.Empty(fixture.Methods);
     }
 
+    [Theory]
+    [InlineData("client", "server", true)]
+    [InlineData("server", "client", true)]
+    [InlineData("server", "server", false)]
+    public async Task ResourcePolicyDoesNotChangeOrdinaryMcpAndBlocksPendingResourceApprovals(string preference, string location, bool enabled)
+    {
+        var fixture = new FakeMcpServer();
+        var access = new HostedToolAccess((_, _, _, _) => Grant(new() { AllowResources = true, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture);
+        var search = new ResourceSearchDefinition();
+        await using var turn = await HostedToolTurn.CreateAsync([Definition(), search, new ResourceReadDefinition { Enabled = enabled, Execution = preference }],
+            ToolCaller.Direct, access, enforceBuiltInApprovals: true, resourceExecution: location);
+        Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
+        Assert.Null(turn.Instructions);
+        foreach (var name in new[] { HostedToolTurn.ResourceSearch, HostedToolTurn.ResourceRead })
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.InvokeAsync(name, "new", Input));
+            var binding = HostedToolTurn.BuiltInApprovalBinding([search], name, ToolCaller.Direct)!;
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.ResumeApprovedAsync(
+                new("approval", "pending", HostedToolTurn.BuiltInServerLabel, binding, name, ToolCaller.Direct, Input)));
+        }
+        Assert.DoesNotContain(fixture.Methods, method => method.StartsWith("resources/", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task RevokedToolGrantsAreRejectedBeforeDispatch()
     {

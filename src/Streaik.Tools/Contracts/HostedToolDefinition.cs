@@ -10,6 +10,7 @@ namespace Streaik.Tools;
 [JsonDerivedType(typeof(DateTimeToolDefinition), "date_time")]
 [JsonDerivedType(typeof(ToolSearchDefinition), "tool_search")]
 [JsonDerivedType(typeof(ResourceSearchDefinition), "resource_search")]
+[JsonDerivedType(typeof(ResourceReadDefinition), ResourceReadDefinition.Kind)]
 [JsonDerivedType(typeof(SkillDiscoveryDefinition), "skill_discovery")]
 [JsonDerivedType(typeof(WaitToolDefinition), "wait")]
 public abstract class HostedToolDefinition
@@ -131,6 +132,32 @@ public sealed class ResourceSearchDefinition : ApprovableHostedToolDefinition
     public string? Model { get; init; }
 }
 
+/// <summary>Turn-wide policy for Streaik-managed MCP resources, not a model function.</summary>
+[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
+public sealed class ResourceReadDefinition : HostedToolDefinition
+{
+    public const string Kind = "resource_read";
+
+    [JsonPropertyName("enabled"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool? Enabled { get; init; }
+
+    [JsonPropertyName("execution")]
+    public string? Execution { get; init; }
+
+    public bool AllowsResources(string execution) => Enabled != false && (Execution is null || Execution == execution);
+
+    public static bool AllowsResources(IEnumerable<HostedToolDefinition> tools, string execution = "server") =>
+        tools.OfType<ResourceReadDefinition>().All(policy => policy.AllowsResources(execution));
+
+    public static IEnumerable<HostedToolDefinition> ExecutableTools(IEnumerable<HostedToolDefinition> tools, string execution = "server")
+    {
+        var allowResources = AllowsResources(tools, execution);
+        return tools.Where(tool => tool is not ResourceReadDefinition && (allowResources || tool is not ResourceSearchDefinition));
+    }
+
+    public static bool IsResourceFunction(string name) => name is HostedToolTurn.ResourceRead or HostedToolTurn.ResourceSearch;
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed class SkillDiscoveryDefinition : ApprovableHostedToolDefinition
 {
@@ -200,7 +227,7 @@ public sealed class SkillReference : SkillDefinition
 public static class HostedToolsJson
 {
     public static JsonSerializerOptions Options { get; } = CreateOptions();
-    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or "skill_discovery" or "wait";
+    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or ResourceReadDefinition.Kind or "skill_discovery" or "wait";
 
     /// <summary>Reads hosted settings from the named entry inside an API Chat tool schema.</summary>
     public static HostedToolDefinition ParseNamedOptions(string name, JsonElement options)

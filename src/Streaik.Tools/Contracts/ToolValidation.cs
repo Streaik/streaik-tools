@@ -54,6 +54,10 @@ internal static class ToolValidation
                 break;
             case ToolSearchDefinition search: SearchModel(search.Model); break;
             case ResourceSearchDefinition search: SearchModel(search.Model); break;
+            case ResourceReadDefinition resource:
+                if (resource.Execution is not (null or "client" or "server") || resource.AllowedCallers is not null)
+                    throw new JsonException("Resource execution must be client or server and applies to all callers.");
+                break;
             case SkillDiscoveryDefinition discovery: SearchModel(discovery.Model); break;
             default: throw new JsonException("Unsupported hosted tool type.");
         }
