@@ -57,6 +57,21 @@ public sealed class McpToolSession : IAsyncDisposable
 
     public ToolCaller Caller { get; }
 
+    // Read from the sessions already opened by authorized discovery. Do not connect for a preview.
+    internal IEnumerable<McpContextBlock> ConnectedContext()
+    {
+        foreach (var server in servers.Values)
+        {
+            if (server.DiscoveryFailed || server.Client is not { } client) continue;
+            var info = client.ServerInfo;
+            var definition = server.Definition;
+            yield return new(new(McpContextBlock.Text(info?.Name, 160), McpContextBlock.Text(info?.Title, 160),
+                McpContextBlock.Text(info?.Version, 128), McpContextBlock.Text(info?.Description ?? definition.ServerDescription, 512),
+                McpContextBlock.Url(definition.ServerUrl.AbsoluteUri), McpContextBlock.Url(info?.WebsiteUrl?.ToString()),
+                ServerLabel: definition.ServerLabel), McpContextBlock.Text(client.ServerInstructions, 4096));
+        }
+    }
+
     /// <summary>Exposes allowed tools from non-deferred servers. Does not connect to deferred servers.</summary>
     public Task<IReadOnlyList<McpDiscoveredTool>> DiscoverAsync(CancellationToken cancellationToken = default) =>
         DiscoverAsync(includeDeferred: false, cancellationToken: cancellationToken);

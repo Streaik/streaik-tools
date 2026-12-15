@@ -144,10 +144,11 @@ public sealed class McpSessionTests
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources }), CreateMcpHandler: _ => fixture), functionPrefix: "host_");
 
         Assert.Equal("host_read_resource", Assert.Single(turn.Functions()).Name);
-        var catalog = DescriptorTests.Element(turn.Instructions!.Split("\n\n")[0]).GetProperty("mcpResourceCatalog");
-        Assert.Equal("host_read_resource", catalog.GetProperty("readTool").GetString());
-        var server = Assert.Single(catalog.GetProperty("servers").EnumerateArray());
-        Assert.Equal("docs", server.GetProperty("server_label").GetString());
+        var block = Assert.Single(turn.McpContext);
+        Assert.Contains(block.ToText(), turn.Instructions);
+        var server = DescriptorTests.Element(block.ToText());
+        Assert.Equal("host_read_resource", server.GetProperty("readTool").GetString());
+        Assert.Equal("docs", server.GetProperty("modelContextProtocolServer").GetProperty("server_label").GetString());
         Assert.Equal(["docs://topic/1", "docs://topic/2", "docs://topic/3"],
             server.GetProperty("resources").EnumerateArray().Select(item => item.GetProperty("uri").GetString()));
         Assert.Equal("docs://topic/{id}", Assert.Single(server.GetProperty("resourceTemplates").EnumerateArray()).GetProperty("uriTemplate").GetString());
@@ -177,7 +178,8 @@ public sealed class McpSessionTests
         await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceReadDefinition()], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture));
         Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
-        Assert.Null(turn.Instructions);
+        Assert.Equal("Use the fixture guide.", Assert.Single(turn.McpContext).Instructions);
+        Assert.DoesNotContain("docs://topic", turn.Instructions);
         Assert.DoesNotContain(fixture.Methods, method => method.StartsWith("resources/", StringComparison.Ordinal));
     }
 
@@ -204,7 +206,8 @@ public sealed class McpSessionTests
             [Definition(), search, new ResourceReadDefinition { Execution = execution }];
         await using var turn = await HostedToolTurn.CreateAsync(definitions, ToolCaller.Direct, access, enforceBuiltInApprovals: true);
         Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
-        Assert.Null(turn.Instructions);
+        Assert.Equal("Use the fixture guide.", Assert.Single(turn.McpContext).Instructions);
+        Assert.DoesNotContain("docs://topic", turn.Instructions);
         foreach (var name in new[] { HostedToolTurn.ResourceSearch, HostedToolTurn.ResourceRead })
         {
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => turn.InvokeAsync(name, "new", Input));
@@ -275,7 +278,7 @@ public sealed class McpSessionTests
             json.TryGetProperty("params", out var parameters);
             var result = method switch
             {
-                "initialize" => $$$"""{"protocolVersion":"2025-06-18","capabilities":{{{capabilities}}},"serverInfo":{"name":"test","version":"1"}}""",
+                "initialize" => $$$"""{"protocolVersion":"2025-06-18","capabilities":{{{capabilities}}},"serverInfo":{"name":"test","version":"1"},"instructions":"Use the fixture guide."}""",
                 "tools/list" => parameters.ValueKind == JsonValueKind.Object && parameters.TryGetProperty("cursor", out _)
                     ? """{"tools":[{"name":"hidden","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}]}"""
                     : """{"nextCursor":"t2","tools":[{"name":"find","description":"Find notes","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},{"name":"write","inputSchema":{"type":"object"}}]}""",
