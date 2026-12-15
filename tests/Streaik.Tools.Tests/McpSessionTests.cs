@@ -177,7 +177,7 @@ public sealed class McpSessionTests
         var fixture = allowResources ? new FakeMcpServer("{\"tools\":{}}") : new FakeMcpServer();
         await using var turn = await HostedToolTurn.CreateAsync([Definition(), new ResourceReadDefinition()], ToolCaller.Direct,
             new((_, _, _, _) => Grant(new() { AllowResources = allowResources, ToolNames = Names("find") }), CreateMcpHandler: _ => fixture));
-        Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
+        Assert.Equal("find", Assert.Single(turn.Functions()).Name);
         Assert.Equal("Use the fixture guide.", Assert.Single(turn.McpContext).Instructions);
         Assert.DoesNotContain("docs://topic", turn.Instructions);
         Assert.DoesNotContain(fixture.Methods, method => method.StartsWith("resources/", StringComparison.Ordinal));
@@ -205,7 +205,7 @@ public sealed class McpSessionTests
         HostedToolDefinition[] definitions = execution is null ? [Definition(), search] :
             [Definition(), search, new ResourceReadDefinition { Execution = execution }];
         await using var turn = await HostedToolTurn.CreateAsync(definitions, ToolCaller.Direct, access, enforceBuiltInApprovals: true);
-        Assert.StartsWith("mcp_find", Assert.Single(turn.Functions()).Name);
+        Assert.Equal("find", Assert.Single(turn.Functions()).Name);
         Assert.Equal("Use the fixture guide.", Assert.Single(turn.McpContext).Instructions);
         Assert.DoesNotContain("docs://topic", turn.Instructions);
         foreach (var name in new[] { HostedToolTurn.ResourceSearch, HostedToolTurn.ResourceRead })

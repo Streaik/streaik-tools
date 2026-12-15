@@ -1,0 +1,17 @@
+{
+  "reserved": ["read_resource", "lookup"],
+  "cases": [
+    ["plugin:bd29bdf1-7741-4b5a-a465-f663dc544c78/utils", "ModelContext Utils", "get_current_forecast", "get_current_forecast"],
+    ["countries", "Countries", "get-country", "get-country"],
+    ["inventory", "Inventory", "lookup", "lookup_Inventory"],
+    ["countries", "Countries", "lookup", "lookup_Countries"],
+    ["archive", "Archive", "read_resource", "read_resource_Archive"],
+    ["plain", "Plain", "read.item", "read_item_Plain"],
+    ["exact", "Exact", "read_item", "read_item"],
+    ["plain", "Plain", "2fa-check", "tool_2fa-check"],
+    ["plain", "Plain", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+    ["same-a", "Same", "status", "status_Same_0a820e5656c83e8b", "https://one.example/mcp"],
+    ["same-b", "Same", "status", "status_Same_9690247fafb0357c", "https://two.example/mcp"],
+    ["server", "bd29bdf1-7741-4b5a-a465-f663dc544c78/Server", "streaik_mcp_call", "tool_streaik_mcp_call"]
+  ]
+}

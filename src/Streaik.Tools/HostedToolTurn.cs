@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -30,13 +29,16 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private readonly SkillDiscoveryTurn? discovery;
     private readonly McpToolSession session;
     private readonly string prefix;
-    private readonly ConcurrentDictionary<string, McpDiscoveredTool> remote = new(StringComparer.Ordinal);
+    private readonly McpDiscoveredTool[] catalog;
+    private IReadOnlyDictionary<string, McpDiscoveredTool> remote = new Dictionary<string, McpDiscoveredTool>(StringComparer.Ordinal);
+    private IReadOnlyDictionary<McpToolNames.Key, string> remoteNames = new Dictionary<McpToolNames.Key, string>();
     private readonly HostedFunction[] builtIns;
     private readonly Dictionary<string, string> builtInApprovalBindings = new(StringComparer.Ordinal);
     private readonly HostedSearch search;
     private readonly string? toolSearchModel;
     private readonly string? resourceSearchModel;
     private readonly IReadOnlyDictionary<string, bool?> deferByServer;
+    private readonly IReadOnlyDictionary<string, string> endpointByServer;
     private readonly HashSet<string> asyncServers;
     public string? Instructions { get; }
     public IReadOnlyList<McpContextBlock> McpContext { get; }
@@ -44,18 +46,20 @@ public sealed class HostedToolTurn : IAsyncDisposable
     private HostedToolTurn(ToolCaller caller, SkillToolSet? skills, McpToolSession session, McpToolDefinition[] servers,
         DateTimeToolDefinition? dateTime, ToolSearchDefinition? toolSearch, ResourceSearchDefinition? resourceSearch,
         IReadOnlyList<McpResourceCatalog> resources, string prefix, HostedSearch search, SkillDiscoveryTurn? discovery,
-        SkillDiscoveryDefinition? discoveryDefinition, bool enforceBuiltInApprovals)
+        SkillDiscoveryDefinition? discoveryDefinition, bool enforceBuiltInApprovals, McpDiscoveredTool[] remoteCatalog)
     {
         this.caller = caller;
         this.skills = skills;
         this.discovery = discovery;
         this.session = session;
         this.prefix = prefix;
+        this.catalog = remoteCatalog;
         this.search = search;
         toolSearchModel = toolSearch?.Model;
         resourceSearchModel = resourceSearch?.Model;
         var searchResources = resourceSearch is not null && servers.Length != 0;
         deferByServer = servers.ToDictionary(server => server.ServerLabel, server => server.DeferLoading, StringComparer.Ordinal);
+        endpointByServer = servers.ToDictionary(server => server.ServerLabel, server => server.ServerUrl.AbsoluteUri, StringComparer.Ordinal);
         asyncServers = servers.Where(server => caller == ToolCaller.Direct && server.Async).Select(server => server.ServerLabel).ToHashSet(StringComparer.Ordinal);
         var functions = skills?.Describe(caller).Select(f => new HostedFunction(prefix + f.Name, f.Description, f.InputSchema)).ToList() ?? [];
         if (discovery is not null)
@@ -159,8 +163,8 @@ public sealed class HostedToolTurn : IAsyncDisposable
             var turn = new HostedToolTurn(caller, skills, session, servers, active.OfType<DateTimeToolDefinition>().SingleOrDefault(),
                 toolSearch.SingleOrDefault(), resourcesAllowed ? resourceSearch.SingleOrDefault() : null, resources, functionPrefix, selector,
                 discovery is null ? null : new(access.ListSkills, access.ResolveDiscoveredSkill ?? access.ResolveSkill, selector, discovery.Model, caller, functionPrefix, discovery.ReadOnly),
-                discovery, enforceBuiltInApprovals);
-            foreach (var tool in tools) turn.Expose(tool);
+                discovery, enforceBuiltInApprovals, tools.ToArray());
+            turn.ConfigureMcpNames([]);
             return turn;
         }
         catch { await session.DisposeAsync(); throw; }
@@ -245,7 +249,11 @@ public sealed class HostedToolTurn : IAsyncDisposable
         bool approved = false)
     {
         if (remote.TryGetValue(name, out var tool))
-            return await session.InvokeBeforeApprovalAsync(tool.ServerLabel, tool.Name, callId, input, dispatch, ct);
+        {
+            var outcome = await session.InvokeBeforeApprovalAsync(tool.ServerLabel, tool.Name, callId, input, dispatch, ct);
+            return outcome is McpCallOutcome.ApprovalRequired { Approval: var approval }
+                ? new McpCallOutcome.ApprovalRequired(approval with { AdvertisedName = name }) : outcome;
+        }
         if (!builtIns.Any(f => f.Name == name)) throw new UnauthorizedAccessException("This hosted tool is not exposed.");
         if (!approved && builtInApprovalBindings.TryGetValue(name, out var binding))
         {
@@ -343,7 +351,7 @@ public sealed class HostedToolTurn : IAsyncDisposable
                 || function.Description.Contains(term, StringComparison.OrdinalIgnoreCase))).Take(limit));
             remoteTools = selected.Count == limit ? [] : await session.SearchAsync(goal, limit - selected.Count, ct);
         }
-        return [.. selected, .. remoteTools.Select(tool => Describe(Expose(tool), tool))];
+        return [.. selected, .. remoteTools.Select(tool => Describe(remoteNames[Identity(tool)], tool))];
     }
 
     private static McpCallOutcome.Completed SearchError(HostedSearchException error) =>
@@ -374,14 +382,27 @@ public sealed class HostedToolTurn : IAsyncDisposable
         return session.DisposeAsync();
     }
 
-    private string Expose(McpDiscoveredTool tool)
+    /// <summary>Plan the full declaration set, including deferred tools and other caller scopes, before inference.</summary>
+    public void ConfigureMcpNames(IEnumerable<string> reserved, params HostedToolTurn[] otherScopes)
     {
-        var name = McpFunctionName(prefix, tool.ServerLabel, tool.Name);
-        remote.TryAdd(name, tool);
-        return name;
+        HostedToolTurn[] turns = [this, .. otherScopes];
+        if (turns.Any(turn => turn.prefix != prefix)) throw new ArgumentException("Hosted caller scopes must share a function prefix.");
+        var occupied = reserved.Concat(turns.SelectMany(turn => turn.builtIns.Select(function => function.Name)))
+            .Concat(["ai_input_required", "apply_patch", "wait", "async_wait"]);
+        // The default host does not add a prefix. For custom hosts, reserve names in the prefixed namespace.
+        if (prefix.Length != 0) occupied = occupied.Where(name => name.StartsWith(prefix, StringComparison.Ordinal)).Select(name => name[prefix.Length..]);
+        var names = McpToolNames.Allocate(turns.SelectMany(turn => turn.catalog.Select(tool =>
+            new McpToolNames.Candidate(Identity(tool), tool.ServerLabel, turn.endpointByServer[tool.ServerLabel]))), occupied);
+        foreach (var turn in turns)
+        {
+            turn.remoteNames = names.ToDictionary(pair => pair.Key, pair => prefix + pair.Value);
+            turn.remote = turn.catalog.ToDictionary(tool => turn.remoteNames[Identity(tool)], StringComparer.Ordinal);
+        }
     }
 
-    /// <summary>Reconstructs the model-facing name without retaining the previous tool session.</summary>
+    private static McpToolNames.Key Identity(McpDiscoveredTool tool) => new(tool.ServerLabel, tool.Name);
+
+    /// <summary>Reconstructs the legacy alias used by approvals issued before catalog-based naming.</summary>
     public static string McpFunctionName(string prefix, string server, string name)
     {
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{server.Length}:{server}{name}")))[..24].ToLowerInvariant();

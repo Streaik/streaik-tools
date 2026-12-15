@@ -8,7 +8,11 @@ public sealed record McpResultReview(string ApprovalId, string CallId, string Se
 
 /// <summary>A pending call that has not been dispatched. The host must bind and verify it before resuming.</summary>
 public sealed record McpExecutionApproval(string ApprovalId, string CallId, string ServerLabel, string EndpointBinding,
-    string ToolName, ToolCaller Caller, JsonElement Input);
+    string ToolName, ToolCaller Caller, JsonElement Input)
+{
+    /// <summary>The original provider declaration for replay; never used to authorize or dispatch.</summary>
+    public string? AdvertisedName { get; init; }
+}
 
 public abstract record McpCallOutcome
 {
