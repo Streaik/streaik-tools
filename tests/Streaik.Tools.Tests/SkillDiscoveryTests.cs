@@ -37,6 +37,9 @@ public sealed class SkillDiscoveryTests
                 return Task.FromResult<HostedSearchRoute?>(new(Decide: (body, _) =>
                 {
                     decisions++;
+                    var state = Assert.Single(body.GetProperty("state").EnumerateArray());
+                    Assert.Equal("json", state.GetProperty("type").GetString());
+                    Assert.Equal(JsonValueKind.String, state.GetProperty("value").GetProperty("goal").ValueKind);
                     Assert.Contains("Packing directions", body.GetRawText());
                     Assert.DoesNotContain("Use the blue crate.", body.GetRawText());
                     return Task.FromResult(JsonSerializer.Deserialize<JsonElement>("""{"answers":{"item_0":{"type":"boolean","probability":0.96}}}"""));
