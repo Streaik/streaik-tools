@@ -121,8 +121,6 @@ public sealed class HostedToolTurn : IAsyncDisposable
             sections.Add(McpContextBlock.Guidance);
             sections.AddRange(McpContext.Select(block => block.ToText()));
         }
-        if (toolSearch is not null)
-            sections.Add($"Use {prefix}{ToolSearch} to load deferred tools; use only the exact returned function names.");
         Instructions = sections.Count == 0 ? null : string.Join("\n\n", sections);
     }
 
