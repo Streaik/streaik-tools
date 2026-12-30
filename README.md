@@ -6,5 +6,3 @@ Shared .NET code for hosted tools. It connects to MCP servers, discovers tools, 
 - **Search** — discover tools, resources and skills on demand
 - **Skills and Plugins** - reusable instructions, files and plugin packages
 - **Documents** - extract structured data and read document content
-
-See [Gateway hosted tools](https://github.com/Streaik/streaik-gateway#hosted-tools) for request examples and the [plugin guide](PLUGINS.md) for plugin packages.
