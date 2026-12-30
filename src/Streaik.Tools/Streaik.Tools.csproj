@@ -8,6 +8,7 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../../../streaik-vercel/src/Streaik.Vercel/Streaik.Vercel.csproj" />
     <None Include="../../README.md" Pack="true" PackagePath="/" />
     <PackageReference Include="ModelContextProtocol" Version="2.5.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />

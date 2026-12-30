@@ -53,6 +53,12 @@ internal static class ToolValidation
                     throw new JsonException("Invalid hosted wait settings.");
                 break;
             case ToolSearchDefinition search: SearchModel(search.Model); break;
+            case ExtractionDefinition extraction:
+                if (extraction.AllowedCallers is not null || extraction.Execution is not (null or "client" or "server"))
+                    throw new JsonException("Invalid hosted extraction settings.");
+                SearchModel(extraction.Model);
+                extraction.Request("current", []);
+                break;
             case ResourceSearchDefinition search: SearchModel(search.Model); break;
             case ResourceReadDefinition resource:
                 if (resource.Execution is not (null or "client" or "server") || resource.AllowedCallers is not null)

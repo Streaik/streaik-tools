@@ -13,6 +13,7 @@ namespace Streaik.Tools;
 [JsonDerivedType(typeof(ResourceReadDefinition), ResourceReadDefinition.Kind)]
 [JsonDerivedType(typeof(SkillDiscoveryDefinition), "skill_discovery")]
 [JsonDerivedType(typeof(WaitToolDefinition), "wait")]
+[JsonDerivedType(typeof(ExtractionDefinition), ExtractionDefinition.Kind)]
 public abstract class HostedToolDefinition
 {
     [JsonPropertyName("allowed_callers")]
@@ -147,7 +148,7 @@ public sealed class ResourceReadDefinition : HostedToolDefinition
     public static IEnumerable<HostedToolDefinition> ExecutableTools(IEnumerable<HostedToolDefinition> tools)
     {
         var allowResources = AllowsResources(tools);
-        return tools.Where(tool => tool is not ResourceReadDefinition && (allowResources || tool is not ResourceSearchDefinition));
+        return tools.Where(tool => tool is not (ResourceReadDefinition or ExtractionDefinition) && (allowResources || tool is not ResourceSearchDefinition));
     }
 
     public static bool IsResourceFunction(string name) => name is HostedToolTurn.ResourceRead or HostedToolTurn.ResourceSearch;
@@ -222,7 +223,7 @@ public sealed class SkillReference : SkillDefinition
 public static class HostedToolsJson
 {
     public static JsonSerializerOptions Options { get; } = CreateOptions();
-    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or ResourceReadDefinition.Kind or "skill_discovery" or "wait";
+    public static bool IsHostedKind(string? kind) => kind is "mcp" or "skills" or "plugins" or "date_time" or "tool_search" or "resource_search" or ResourceReadDefinition.Kind or "skill_discovery" or "wait" or ExtractionDefinition.Kind;
 
     /// <summary>Reads hosted settings from the named entry inside an API Chat tool schema.</summary>
     public static HostedToolDefinition ParseNamedOptions(string name, JsonElement options)
