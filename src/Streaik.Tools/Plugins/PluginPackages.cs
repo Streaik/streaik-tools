@@ -7,8 +7,8 @@ namespace Streaik.Tools;
 // The archive is a virtual package root. Nothing is extracted or launched by the host.
 internal sealed class PluginPackages
 {
-    private const string ManifestSchema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
-    private const string McpSchema = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
+    private const string LegacyManifestSchema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+    private const string ManifestSchema = "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json";
     private const int JsonLimit = 256 * 1024;
     private const int MaxEntries = 2048;
     private const int MaxServers = 32;
@@ -32,7 +32,11 @@ internal sealed class PluginPackages
                 var files = Unwrap(Index(zip, ref remaining, ct));
                 if (!files.TryGetValue("plugin.json", out var manifest)) continue;
                 using var json = await ReadJsonAsync(manifest, ct);
-                var name = ReadName(json.RootElement);
+                if (json.RootElement.ValueKind != JsonValueKind.Object) continue;
+                var schema = Text(json.RootElement, "$schema");
+                if (schema is not (LegacyManifestSchema or ManifestSchema)) continue;
+                var current = schema == ManifestSchema;
+                var name = ReadName(json.RootElement, current);
                 if (name is null || !names.Add(name)) continue;
 
                 if (loadSkills)
@@ -46,11 +50,12 @@ internal sealed class PluginPackages
                 using var mcp = await ReadJsonAsync(config, ct);
                 var root = mcp.RootElement;
                 if (root.ValueKind != JsonValueKind.Object || !Only(root, "$schema", "mcpServers")
-                    || Text(root, "$schema") != McpSchema || !Is(root, "mcpServers", JsonValueKind.Object, out var servers)) continue;
+                    || Text(root, "$schema") != schema.Replace("/plugin.schema.json", "/mcp.schema.json")
+                    || !Is(root, "mcpServers", JsonValueKind.Object, out var servers)) continue;
                 foreach (var entry in servers.EnumerateObject())
                 {
                     if (result.Servers.Count == MaxServers) break;
-                    if (ReadServer(name, entry) is { } server) result.Servers.Add(server);
+                    if (ReadServer(name, entry, current) is { } server) result.Servers.Add(server);
                 }
             }
             catch (Exception error) when (error is IOException or InvalidDataException or JsonException)
@@ -107,14 +112,20 @@ internal sealed class PluginPackages
             : files;
     }
 
-    private static string? ReadName(JsonElement manifest)
+    private static bool ValidExtensions(JsonElement extensions) => extensions.ValueKind == JsonValueKind.Object &&
+        extensions.EnumerateObject().All(entry => entry.Value.ValueKind == JsonValueKind.Object && entry.Name.Contains('.') &&
+            entry.Name.Split('.').All(label => label.Length > 0 && label[0] != '-' && label[^1] != '-' &&
+                label.All(c => char.IsAsciiLetterOrDigit(c) || c == '-')));
+
+    private static string? ReadName(JsonElement manifest, bool current)
     {
-        if (manifest.ValueKind != JsonValueKind.Object || Text(manifest, "$schema") != ManifestSchema
-            || Text(manifest, "name") is not { Length: >= 1 and <= 64 } name
+        if (Text(manifest, "name") is not { Length: >= 1 and <= 64 } name
             || !Regex.IsMatch(name, @"\A(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\z")) return null;
         foreach (var field in manifest.EnumerateObject())
             switch (field.Name)
             {
+                case "extensions" when current && !ValidExtensions(field.Value):
+                case "displayName" or "privacyPolicyUrl" or "termsOfServiceUrl" when current && field.Value.ValueKind != JsonValueKind.String:
                 case "version" or "description" or "homepage" or "repository" or "license" when field.Value.ValueKind != JsonValueKind.String:
                     return null;
                 case "keywords" when field.Value.ValueKind != JsonValueKind.Array || field.Value.EnumerateArray().Any(item => item.ValueKind != JsonValueKind.String):
@@ -126,11 +137,12 @@ internal sealed class PluginPackages
         return name;
     }
 
-    private static McpToolDefinition? ReadServer(string plugin, JsonProperty entry)
+    private static McpToolDefinition? ReadServer(string plugin, JsonProperty entry, bool current)
     {
         var config = entry.Value;
         if (entry.Name.Length is 0 or > 128 || entry.Name.Any(c => char.IsControl(c) || c == '/')
-            || config.ValueKind != JsonValueKind.Object || Text(config, "type") != "streamable-http" || !Only(config, "type", "url", "headers")
+            || config.ValueKind != JsonValueKind.Object || Text(config, "type") != "streamable-http" || !Only(config, "type", "url", "headers", "extensions")
+            || config.TryGetProperty("extensions", out var extensions) && (!current || !ValidExtensions(extensions))
             || Text(config, "url") is not { Length: <= 8192 } url || url.Contains('#') || url.Contains('\\')
             || !Uri.TryCreate(url, UriKind.Absolute, out var endpoint) || endpoint.UserInfo.Length != 0
             || endpoint.Scheme != "https" && !(endpoint.Scheme == "http" && PublicMcpAccess.IsLoopbackEndpoint(endpoint))) return null;

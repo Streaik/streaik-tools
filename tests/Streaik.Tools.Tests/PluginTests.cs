@@ -66,6 +66,35 @@ public sealed class PluginTests
         Assert.Null(await HostedToolTurn.FindMcpAsync([definition], "helpers/bad", ToolCaller.Direct));
     }
 
+    [Fact]
+    public async Task Hosted_11_keeps_portable_ids_and_isolates_mismatches_and_invalid_extensions()
+    {
+        const string manifest = """
+            {"$schema":"https://agent-plugins.org/schemas/1.1.0/plugin.schema.json","name":"helpers","displayName":"My Tools",
+             "privacyPolicyUrl":"offline","termsOfServiceUrl":"terms","extensions":{"org.example":{"opaque":[null]}}}
+            """;
+        const string mcp = """
+            {"$schema":"https://agent-plugins.org/schemas/1.1.0/mcp.schema.json","mcpServers":{
+              "good":{"type":"streamable-http","url":"https://example.test/mcp","extensions":{"org.example":{"custom":true}}},
+              "bad":{"type":"streamable-http","url":"https://example.test/mcp","extensions":{"org.example":false}}
+            }}
+            """;
+        static PluginsToolDefinition Package(string metadata, string servers) => new()
+        {
+            Plugins = [new() { Type = "base64", MediaType = "application/zip", Data = Zip(("plugin.json", metadata),
+                ("mcp.json", servers), ("skills/summarize/SKILL.md", Skill), ("hooks.json", "ignored")) }]
+        };
+        var plugin = Package(manifest, mcp);
+        Assert.NotNull(await HostedToolTurn.FindMcpAsync([plugin], "helpers/good", ToolCaller.Direct));
+        Assert.Null(await HostedToolTurn.FindMcpAsync([plugin], "helpers/bad", ToolCaller.Direct));
+        Assert.Null(await HostedToolTurn.FindMcpAsync([Package(manifest.Replace("\"My Tools\"", "42"), mcp)], "helpers/good", ToolCaller.Direct));
+        Assert.Null(await HostedToolTurn.FindMcpAsync([Package(manifest.Replace("{\"opaque\":[null]}", "null"), mcp)], "helpers/good", ToolCaller.Direct));
+        var mixed = Package(manifest, mcp.Replace("1.1.0", "1.0.0"));
+        Assert.Null(await HostedToolTurn.FindMcpAsync([mixed], "helpers/good", ToolCaller.Direct));
+        await using var turn = await HostedToolTurn.CreateAsync([mixed], ToolCaller.Direct, new());
+        Assert.Contains(turn.Functions(), tool => tool.Name == "activate_skill");
+    }
+
     private static string Zip(params (string Path, string Text)[] files)
     {
         using var memory = new MemoryStream();
